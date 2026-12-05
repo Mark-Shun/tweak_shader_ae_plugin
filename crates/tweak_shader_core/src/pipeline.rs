@@ -11,8 +11,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::naga::{self, ShaderStage, front::glsl};
 use wgpu::{BindGroupLayout, TextureFormat};
+
+static NEXT_SHADER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 pub(crate) enum CompiledPipeline {
@@ -29,6 +32,7 @@ pub(crate) enum CompiledPipeline {
 /// Immutable, thread-safe compiled shader + pipeline state shared via `Arc` across MFR workers.
 #[derive(Debug)]
 pub struct CompiledShader {
+    pub id: u64,
     pub document: Document,
     pub language: ShaderLanguage,
     pub stage: ShaderStage,
@@ -307,6 +311,7 @@ impl CompiledShader {
             || document.relays.iter().any(|r| r.persistent);
 
         Ok(Arc::new(Self {
+            id: NEXT_SHADER_ID.fetch_add(1, Ordering::Relaxed),
             document,
             language,
             stage: resolved_stage,
