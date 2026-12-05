@@ -106,6 +106,9 @@ impl AdobePluginGlobal for TweakShaderGlobal {
 }
 
 fn sync_log_level_from_params(params: &Parameters<ParamIdx>) {
+    if params.raw_params().is_empty() {
+        return;
+    }
     if let Ok(choice) = params
         .get(ParamIdx::LogLevel)
         .and_then(|p| p.as_popup().map(|pop| pop.value()))
@@ -181,7 +184,6 @@ impl AdobePluginInstance for LocalMutex {
                 );
             }
             Command::SequenceSetup | Command::SequenceResetup => {
-                sync_log_level_from_params(plugin.params);
                 if let Some(global) = plugin.global.as_init() {
                     let global = std::sync::Arc::clone(global);
                     if local.src.is_some() && local.local_init.is_none() {
