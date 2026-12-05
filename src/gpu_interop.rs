@@ -657,6 +657,20 @@ mod win_cuda {
             })
             .collect();
 
+        let _primary_input_guard = if checked_out.is_empty() {
+            let in_id = crate::INPUT_LAYER_CHECKOUT_ID.idx() as u32;
+            cb.checkout_layer_pixels(in_id)
+                .ok()
+                .flatten()
+                .map(|layer| CheckedOutGpuLayer {
+                    cb,
+                    checkout_id: in_id,
+                    layer,
+                })
+        } else {
+            None
+        };
+
         let Some(mut out_layer) = cb.checkout_output()? else {
             return Ok(());
         };

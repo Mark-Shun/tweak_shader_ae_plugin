@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use after_effects as ae;
-use ae::{Command, Error, InData, OutData, OutFlags, OutFlags2, Parameters};
+use ae::{Command, Error, InData, OutData, Parameters};
 use ::parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +71,7 @@ impl AdobePluginGlobal for TweakShaderGlobal {
         &mut self,
         command: Command,
         in_data: InData,
-        mut out_data: OutData,
+        out_data: OutData,
         _params: &mut Parameters<ParamIdx>,
     ) -> Result<(), Error> {
         match command {
@@ -84,18 +84,7 @@ impl AdobePluginGlobal for TweakShaderGlobal {
                     }
                 }
 
-                out_data.set_out_flag(OutFlags::DeepColorAware, true);
-                out_data.set_out_flag(OutFlags::SendUpdateParamsUi, true);
-                out_data.set_out_flag(OutFlags::NonParamVary, true);
-                out_data.set_out_flag(OutFlags::PixIndependent, true);
-                out_data.set_out_flag(OutFlags::IUseAudio, true);
-                out_data.set_out_flag(OutFlags::UseOutputExtent, true);
-
-                out_data.set_out_flag2(OutFlags2::FloatColorAware, true);
-                out_data.set_out_flag2(OutFlags2::SupportsSmartRender, true);
-                out_data.set_out_flag2(OutFlags2::SupportsThreadedRendering, true);
-                out_data.set_out_flag2(OutFlags2::SupportsGpuRenderF32, true);
-
+                // out_flags and out_flags2 are initialized from PIPL_OUTFLAGS / PIPL_OUTFLAGS2 in define_effect!.
                 self.init();
             }
             Command::GpuDeviceSetup { mut extra } => {

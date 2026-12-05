@@ -89,6 +89,20 @@ pub fn render(
         })
         .collect();
 
+    let _primary_input_guard = if checked_out_layers.is_empty() {
+        let in_id = INPUT_LAYER_CHECKOUT_ID.idx() as u32;
+        cb.checkout_layer_pixels(in_id)
+            .ok()
+            .flatten()
+            .map(|layer| CheckedOutLayer {
+                cb,
+                checkout_id: in_id,
+                layer,
+            })
+    } else {
+        None
+    };
+
     let Some(mut out_layer) = cb.checkout_output()? else {
         return Ok(());
     };
@@ -274,9 +288,6 @@ pub fn render(
 
 fn passthrough_layer(extra: &SmartRenderExtra, bit_depth: i16) -> Result<(), Error> {
     let cb = extra.callbacks();
-    let Some(mut out_layer) = cb.checkout_output()? else {
-        return Ok(());
-    };
     let in_id = INPUT_LAYER_CHECKOUT_ID.idx() as u32;
     let Ok(Some(in_layer)) = cb.checkout_layer_pixels(in_id) else {
         return Ok(());
@@ -285,6 +296,9 @@ fn passthrough_layer(extra: &SmartRenderExtra, bit_depth: i16) -> Result<(), Err
         cb,
         checkout_id: in_id,
         layer: in_layer,
+    };
+    let Some(mut out_layer) = cb.checkout_output()? else {
+        return Ok(());
     };
 
     let bpp = match bit_depth {
