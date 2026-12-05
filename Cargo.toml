@@ -3,7 +3,7 @@ members = ["crates/tweak_shader_core", "."]
 resolver = "3"
 
 [package]
-name = "tweak_shader2_ae"
+name = "tweak_shader_sf_ae"
 version = "2.0.0"
 edition = "2024"
 

@@ -1,7 +1,7 @@
-PluginName       := "TweakShader2"
+PluginName       := "TweakShaderSF"
 BundleIdentifier := "com.adobe.AfterEffects.{{PluginName}}"
 BinaryName       := lowercase(PluginName)
-CrateName        := "tweak_shader2_ae"
+CrateName        := "tweak_shader_sf_ae"
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 

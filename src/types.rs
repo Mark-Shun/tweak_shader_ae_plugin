@@ -219,11 +219,11 @@ impl DualLogger {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
 
-        let log_dir = base_dir.join("TweakShader2");
+        let log_dir = base_dir.join("TweakShaderSF");
         if std::fs::create_dir_all(&log_dir).is_err() {
             return None;
         }
-        let log_path = log_dir.join("tweakshader2.log");
+        let log_path = log_dir.join("tweakshader_sf.log");
         let truncate = std::fs::metadata(&log_path)
             .map(|m| m.len() > MAX_LOG_SIZE_BYTES)
             .unwrap_or(false);
@@ -318,7 +318,7 @@ pub fn init_logging() {
         let initial = LogVerbosity::from_u8(LOG_VERBOSITY.load(Ordering::Relaxed));
         log::set_max_level(initial.as_level_filter());
         log_panics::init();
-        log::info!("TweakShader 2 logging initialized (verbosity={initial:?})");
+        log::info!("TweakShader SF logging initialized (verbosity={initial:?})");
     });
 }
 
@@ -425,7 +425,7 @@ impl TweakShaderGlobal {
             };
 
             let desc = wgpu::DeviceDescriptor {
-                label: Some("TweakShader2 WebGPU Device"),
+                label: Some("TweakShaderSF WebGPU Device"),
                 required_features,
                 required_limits,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -559,7 +559,7 @@ impl Local {
                 "Shader Files",
                 &["glsl", "fs", "frag", "wgsl", "comp", "txt"],
             )
-            .set_title("Load TweakShader 2 File");
+            .set_title("Load TweakShader SF File");
 
         if let Some(dir) = self.src_path.as_ref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(dir);

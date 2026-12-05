@@ -176,7 +176,7 @@ pub fn render(
         let mut encoder = global
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("TweakShader2 Frame Encoder"),
+                label: Some("TweakShaderSF Frame Encoder"),
             });
 
         // Upload audio texture(s)
@@ -292,7 +292,7 @@ pub fn render(
     });
 
     if let Err(err) = render_res {
-        log::error!("TweakShader2 render failed: {err}");
+        log::error!("TweakShaderSF render failed: {err}");
         let mut end = err.len().min(250);
         while end > 0 && !err.is_char_boundary(end) {
             end -= 1;

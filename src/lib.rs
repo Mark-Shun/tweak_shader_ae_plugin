@@ -78,14 +78,14 @@ impl AdobePluginGlobal for TweakShaderGlobal {
         match command {
             Command::About => {
                 out_data.set_return_msg(
-                    "TweakShader 2 v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                    "TweakShader SF v2.0.0 - Modern WebGPU & Audio Shader Plugin",
                 );
             }
             Command::GlobalSetup => {
                 types::init_logging();
 
                 if let Ok(utility) = ae::aegp::suites::Utility::new() {
-                    if let Ok(id) = utility.register_with_aegp("TweakShader2") {
+                    if let Ok(id) = utility.register_with_aegp("TweakShaderSF") {
                         let _ = PLUGIN_ID.set(id);
                     }
                 }
@@ -180,7 +180,7 @@ impl AdobePluginInstance for LocalMutex {
         match command {
             Command::About => {
                 plugin.out_data.set_return_msg(
-                    "TweakShader 2 v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                    "TweakShader SF v2.0.0 - Modern WebGPU & Audio Shader Plugin",
                 );
             }
             Command::SequenceSetup | Command::SequenceResetup => {

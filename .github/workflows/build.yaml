@@ -20,14 +20,14 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-          mkdir -p target/release/TweakShader2.plugin/Contents/MacOS
-          lipo -create -output target/release/TweakShader2.plugin/Contents/MacOS/TweakShader2 \
-            target/aarch64-apple-darwin/release/libtweak_shader2_ae.dylib \
-            target/x86_64-apple-darwin/release/libtweak_shader2_ae.dylib
+          mkdir -p target/release/TweakShaderSF.plugin/Contents/MacOS
+          lipo -create -output target/release/TweakShaderSF.plugin/Contents/MacOS/TweakShaderSF \
+            target/aarch64-apple-darwin/release/libtweak_shader_sf_ae.dylib \
+            target/x86_64-apple-darwin/release/libtweak_shader_sf_ae.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: TweakShader2-macos
-          path: target/release/TweakShader2.plugin
+          name: TweakShaderSF-macos
+          path: target/release/TweakShaderSF.plugin
 
   build_windows:
     runs-on: windows-latest
@@ -39,8 +39,8 @@ jobs:
       - name: Build Windows plugin
         run: |
           cargo build --release --workspace
-          Copy-Item -Force target\release\tweak_shader2_ae.dll target\release\TweakShader2.aex
+          Copy-Item -Force target\release\tweak_shader_sf_ae.dll target\release\TweakShaderSF.aex
       - uses: actions/upload-artifact@v4
         with:
-          name: TweakShader2-windows
-          path: target/release/TweakShader2.aex
+          name: TweakShaderSF-windows
+          path: target/release/TweakShaderSF.aex

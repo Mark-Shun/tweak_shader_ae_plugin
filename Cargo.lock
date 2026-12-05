@@ -1385,7 +1385,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "tweak_shader2_ae"
+name = "tweak_shader_core"
+version = "2.0.0"
+dependencies = [
+ "bytemuck",
+ "nom",
+ "parking_lot 0.13.0",
+ "pollster",
+ "thiserror",
+ "wgpu",
+]
+
+[[package]]
+name = "tweak_shader_sf_ae"
 version = "2.0.0"
 dependencies = [
  "after-effects",
@@ -1405,18 +1417,6 @@ dependencies = [
  "serde",
  "tweak_shader_core",
  "win_dbg_logger",
-]
-
-[[package]]
-name = "tweak_shader_core"
-version = "2.0.0"
-dependencies = [
- "bytemuck",
- "nom",
- "parking_lot 0.13.0",
- "pollster",
- "thiserror",
- "wgpu",
 ]
 
 [[package]]
