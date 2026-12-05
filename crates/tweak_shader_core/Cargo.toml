@@ -1,0 +1,12 @@
+[package]
+name = "tweak_shader_core"
+version = "2.0.0"
+edition = "2024"
+
+[dependencies]
+wgpu = { version = "31.0.1", features = ["glsl", "wgsl", "naga-ir"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+nom = "7.1"
+thiserror = "2.0"
+parking_lot = "0.13"
+pollster = "1.0"

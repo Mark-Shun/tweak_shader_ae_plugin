@@ -6,7 +6,7 @@ const PF_PLUG_IN_SUBVERS: u16 = 28;
 fn main() {
     pipl::plugin_build(vec![
         Property::Kind(PIPLType::AEEffect),
-        Property::Name("TweakShader"),
+        Property::Name("TweakShader 2"),
         Property::Category("Shaders"),
         #[cfg(target_os = "windows")]
         Property::CodeWin64X86("EffectMain"),
@@ -20,10 +20,10 @@ fn main() {
             minor: PF_PLUG_IN_SUBVERS,
         },
         Property::AE_Effect_Version {
-            version: 1,
-            subversion: 1,
+            version: 2,
+            subversion: 0,
             bugversion: 0,
-            stage: Stage::Develop,
+            stage: Stage::Release,
             build: 0,
         },
         Property::AE_Effect_Info_Flags(0),
@@ -32,17 +32,19 @@ fn main() {
                 | OutFlags::PixIndependent
                 | OutFlags::DeepColorAware
                 | OutFlags::SendUpdateParamsUI
-                | OutFlags::NonParamVary,
+                | OutFlags::NonParamVary
+                | OutFlags::IUseAudio,
         ),
         Property::AE_Effect_Global_OutFlags_2(
             OutFlags2::FloatColorAware
                 | OutFlags2::SupportsSmartRender
                 | OutFlags2::SupportsThreadedRendering
                 | OutFlags2::SupportsGetFlattenedSequenceData
-                | OutFlags2::ParamGroupStartCollapsedFlag,
+                | OutFlags2::ParamGroupStartCollapsedFlag
+                | OutFlags2::SupportsGpuRenderF32,
         ),
-        Property::AE_Effect_Match_Name("TweakShader"),
+        Property::AE_Effect_Match_Name("TweakShader2"),
         Property::AE_Reserved_Info(0),
-        Property::AE_Effect_Support_URL("github/mobile-bungalow"),
+        Property::AE_Effect_Support_URL("github/Mark-Shun/tweak_shader_ae_plugin"),
     ])
 }
