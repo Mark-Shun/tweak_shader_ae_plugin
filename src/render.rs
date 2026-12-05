@@ -26,7 +26,6 @@ pub struct FrameParams {
     pub frame_rate: f32,
     pub frame_index: u32,
     pub date: [f32; 4],
-    pub is_image_filter: bool,
     pub audio_gain: f32,
     pub audio_smoothing: f32,
     pub auto_bind_audio: bool,
@@ -59,7 +58,6 @@ pub fn render(
         };
         if local_init.fmt != readback_fmt.shader_texture_format() {
             // Ensure compiled for the active bit depth
-            drop(local_init);
             instance.init_or_update(&global, bit_depth.into());
             let Some(local_init) = instance.local_init.as_ref() else {
                 return Err(Error::Generic);
@@ -343,7 +341,6 @@ pub fn collect_frame_params(
         frame_rate,
         frame_index: current_frame.max(0.0) as u32,
         date: current_date_vec4(),
-        is_image_filter,
         audio_gain,
         audio_smoothing,
         auto_bind_audio,

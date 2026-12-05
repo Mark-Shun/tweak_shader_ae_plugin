@@ -141,7 +141,7 @@ mod win_cuda {
     use after_effects as ae;
     use after_effects::{
         Error, GpuDeviceSetdownExtra, GpuDeviceSetupExtra, GpuFramework, OutFlags2,
-        SmartRenderCallbacks, SmartRenderExtra, pf, pr,
+        SmartRenderCallbacks, SmartRenderExtra, pf,
     };
     use ash::vk;
     use bytemuck::{Pod, Zeroable};

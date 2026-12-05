@@ -1,274 +1,406 @@
+mod audio;
+mod gpu_interop;
 mod param_util;
-mod preprocessing;
+mod readback;
 mod render;
+mod swizzle;
 mod types;
+mod u15_conversion;
 mod window_handle;
 
-mod u15_conversion;
-use std::sync::Mutex;
+pub use types::{
+    BitDepth, InnerGlobal, Local, LocalInit, ParamIdx, SavedParamValue, TweakShaderGlobal,
+};
 
-use ae::*;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
 use after_effects as ae;
-use after_effects_sys as ae_sys;
-use types::*;
+use ae::{Command, Error, InData, OutData, OutFlags, OutFlags2, Parameters};
+use ::parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
-const SERDE_ID_V1: u16 = 1;
-const SERDE_ID: u16 = 2;
-const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(240);
-static PLUGIN_ID: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+const SERDE_ID: u16 = 3;
+pub const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(240);
+pub static PLUGIN_ID: OnceLock<i32> = OnceLock::new();
+
+#[derive(Default)]
+pub struct LocalMutex(Mutex<Local>);
+
+impl LocalMutex {
+    pub fn lock(&self) -> ::parking_lot::MutexGuard<'_, Local> {
+        self.0.lock()
+    }
+}
 
 ae::define_effect!(TweakShaderGlobal, LocalMutex, ParamIdx);
 
-macro_rules! lock {
-    ( $mutex_arc:expr ) => {
-        $mutex_arc.lock().unwrap()
+#[derive(Serialize, Deserialize)]
+struct PersistedLocal {
+    src: Option<String>,
+    src_path: Option<PathBuf>,
+    saved_params: Vec<((String, u8), SavedParamValue)>,
+}
+
+fn safe_set_error_msg(out_data: &mut OutData, msg: &str) {
+    // AE's OutData::set_return_msg asserts msg.len() < 256.
+    const MAX_LEN: usize = 250;
+    let truncated = if msg.len() > MAX_LEN {
+        let mut end = MAX_LEN;
+        while end > 0 && !msg.is_char_boundary(end) {
+            end -= 1;
+        }
+        &msg[..end]
+    } else {
+        msg
     };
+    out_data.set_error_msg(truncated);
+}
+
+impl AdobePluginGlobal for TweakShaderGlobal {
+    fn params_setup(
+        &self,
+        params: &mut Parameters<ParamIdx>,
+        _in_data: InData,
+        _out_data: OutData,
+    ) -> Result<(), Error> {
+        param_util::params_setup(params)
+    }
+
+    fn handle_command(
+        &mut self,
+        command: Command,
+        in_data: InData,
+        mut out_data: OutData,
+        _params: &mut Parameters<ParamIdx>,
+    ) -> Result<(), Error> {
+        match command {
+            Command::GlobalSetup => {
+                types::init_logging();
+
+                if let Ok(utility) = ae::aegp::suites::Utility::new() {
+                    if let Ok(id) = utility.register_with_aegp("TweakShader2") {
+                        let _ = PLUGIN_ID.set(id);
+                    }
+                }
+
+                out_data.set_out_flag(OutFlags::DeepColorAware, true);
+                out_data.set_out_flag(OutFlags::SendUpdateParamsUi, true);
+                out_data.set_out_flag(OutFlags::NonParamVary, true);
+                out_data.set_out_flag(OutFlags::PixIndependent, true);
+                out_data.set_out_flag(OutFlags::IUseAudio, true);
+                out_data.set_out_flag(OutFlags::UseOutputExtent, true);
+
+                out_data.set_out_flag2(OutFlags2::FloatColorAware, true);
+                out_data.set_out_flag2(OutFlags2::SupportsSmartRender, true);
+                out_data.set_out_flag2(OutFlags2::SupportsThreadedRendering, true);
+                out_data.set_out_flag2(OutFlags2::SupportsGpuRenderF32, true);
+
+                self.init();
+            }
+            Command::GpuDeviceSetup { mut extra } => {
+                gpu_interop::handle_gpu_device_setup(self, in_data, out_data, &mut extra)?;
+            }
+            Command::GpuDeviceSetdown { mut extra } => {
+                gpu_interop::handle_gpu_device_setdown(&mut extra)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 impl AdobePluginInstance for LocalMutex {
     fn flatten(&self) -> Result<(u16, Vec<u8>), Error> {
-        let locked = lock!(self);
-        let data = (&locked.src, &locked.src_path);
-        let out = bincode::serialize(&data).map_err(|_| Error::Generic)?;
-        Ok((SERDE_ID, out))
+        let local = self.lock();
+        let persisted = PersistedLocal {
+            src: local.src.clone(),
+            src_path: local.src_path.clone(),
+            saved_params: local
+                .saved_params
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let bytes = bincode::serde::encode_to_vec(&persisted, bincode::config::standard())
+            .map_err(|_| Error::Struct)?;
+        Ok((SERDE_ID, bytes))
     }
 
     fn unflatten(version: u16, serialized: &[u8]) -> Result<Self, Error> {
-        match version {
-            SERDE_ID => {
-                let (src, src_path): (Option<String>, Option<std::path::PathBuf>) =
-                    bincode::deserialize(serialized).map_err(|_| Error::Generic)?;
-                let mut out = Local::default();
-                out.local_init = None;
-                out.src = src;
-                out.src_path = src_path;
-                Ok(Mutex::new(out))
+        let mut local = Local::default();
+        if version == SERDE_ID {
+            if let Ok((persisted, _)) = bincode::serde::decode_from_slice::<PersistedLocal, _>(
+                serialized,
+                bincode::config::standard(),
+            ) {
+                local.src = persisted.src;
+                local.src_path = persisted.src_path;
+                local.saved_params = persisted
+                    .saved_params
+                    .into_iter()
+                    .collect();
+                if let Some(path) = local.src_path.as_ref() {
+                    local.last_file_mtime =
+                        std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                }
             }
-            SERDE_ID_V1 => {
-                let src: Option<String> =
-                    bincode::deserialize(serialized).map_err(|_| Error::Generic)?;
-                let mut out = Local::default();
-                out.local_init = None;
-                out.src = src;
-                out.src_path = None;
-                Ok(Mutex::new(out))
-            }
-            _ => Err(Error::Generic),
         }
+        Ok(Self(Mutex::new(local)))
     }
 
-    fn render(&self, _: &mut PluginState, _: &Layer, _: &mut Layer) -> Result<(), ae::Error> {
-        // We smart render,
-        Ok(())
-    }
-
-    fn do_dialog(&mut self, _: &mut PluginState) -> Result<(), ae::Error> {
-        Ok(())
-    }
-
-    fn handle_command(&mut self, plugin: &mut PluginState, command: Command) -> Result<(), Error> {
-        let PluginState {
-            out_data, in_data, ..
-        } = plugin;
-        match command {
-            Command::About => {
-                out_data.set_return_msg("Tweak Shader, v2.0, The flexible shader plugin.")
-            }
-            Command::UpdateParamsUi => {
-                param_util::update_param_defaults_and_labels(plugin, &mut lock!(self))?;
-                param_util::update_param_ui(plugin, &mut lock!(self))?;
-            }
-            Command::UserChangedParam { param_index } => {
-                match ParamIdx::from(param_index as u8) {
-                    ParamIdx::UnloadButton => {
-                        lock!(self).unload_scene();
-                        param_util::update_param_defaults_and_labels(plugin, &mut lock!(self))?;
-                    }
-                    ParamIdx::LoadButton => {
-                        let error_message =
-                            lock!(self).launch_shader_selection_dialog(plugin.global);
-                        if let Some(err) = error_message {
-                            out_data.set_error_msg(&err);
-                        } else {
-                            param_util::update_param_defaults_and_labels(plugin, &mut lock!(self))?;
-                        }
-                    }
-                    ParamIdx::ReloadButton => {
-                        let error_message = lock!(self).reload_last_path(plugin.global);
-
-                        if let Some(err) = error_message {
-                            out_data.set_error_msg(&err);
-                        } else {
-                            param_util::update_param_defaults_and_labels(plugin, &mut lock!(self))?;
-                        }
-                    }
-                    ParamIdx::IsImageFilter => {
-                        if let Some(init) = lock!(self).local_init.as_mut() {
-                            init.queue_param_visibility_reset();
-                        }
-
-                        let is_image_filter = plugin
-                            .params
-                            .get(ParamIdx::IsImageFilter)?
-                            .as_checkbox()?
-                            .value();
-
-                        let first_image = lock!(self)
-                            .local_init
-                            .as_ref()
-                            .and_then(|init| {
-                                init.ctx
-                                    .iter_inputs()
-                                    .enumerate()
-                                    .find(|(_, (_, i))| i.is_stored_as_texture())
-                                    .map(|(i, (_, ty))| param_util::as_param_index(i, ty))
-                            })
-                            .clone();
-
-                        if let Some(index) = first_image {
-                            if is_image_filter {
-                                let mut param = plugin.params.get_mut(index)?;
-                                let mut layer = param.as_layer_mut()?;
-                                layer.set_default_to_this_layer();
-                            }
-
-                            param_util::set_param_visibility(
-                                plugin.in_data,
-                                index,
-                                !is_image_filter,
-                            )?;
-                        }
-                    }
-                    _ => {}
-                }
-                plugin.out_data.set_force_rerender();
-            }
-            Command::SmartPreRender { mut extra } => {
-                let mut req = extra.output_request();
-
-                let cb = extra.callbacks();
-
-                if let Some(global) = plugin.global.as_init() {
-                    lock!(self).init_or_update(
-                        &global.device,
-                        &global.queue,
-                        extra.bit_depth().into(),
-                    );
-
-                    let current_time = in_data.current_time();
-                    let time_step = in_data.time_step();
-                    let time_scale = in_data.time_scale();
-
-                    if let Some(LocalInit { ctx, .. }) = lock!(self).local_init.as_ref() {
-                        for (index, (_, v)) in ctx
-                            .iter_inputs()
-                            .enumerate()
-                            .filter(|(_, (_, v))| v.is_stored_as_texture())
-                        {
-                            let id_and_index = param_util::as_param_index(index, v).idx();
-
-                            cb.checkout_layer(
-                                id_and_index,
-                                id_and_index,
-                                &req,
-                                current_time,
-                                time_step,
-                                time_scale,
-                            )?;
-                        }
-                    }
-                }
-
-                req.field = ae_sys::PF_Field_FRAME as i32;
-                req.preserve_rgb_of_zero_alpha = 1;
-                req.channel_mask = ae_sys::PF_ChannelMask_ARGB as i32;
-
-                // We checkout once just to see what the max rect is :(
-                if let Ok(width_test) = cb.checkout_layer(
-                    0,
-                    INPUT_LAYER_CHECKOUT_ID.idx() - 1,
-                    &req,
-                    in_data.current_time(),
-                    in_data.time_step(),
-                    in_data.time_scale(),
-                ) {
-                    req.rect = width_test.max_result_rect;
-
-                    let full_checkout = cb.checkout_layer(
-                        0,
-                        INPUT_LAYER_CHECKOUT_ID.idx(),
-                        &req,
-                        in_data.current_time(),
-                        in_data.time_step(),
-                        in_data.time_scale(),
-                    )?;
-
-                    extra.set_result_rect(full_checkout.result_rect.into());
-                    extra.set_max_result_rect(full_checkout.result_rect.into());
-                    extra.set_returns_extra_pixels(true);
-                }
-            }
-            Command::SmartRender { extra } => {
-                render::render(plugin, &mut lock!(self), &extra)?;
-            }
-            Command::SequenceSetup => {
-                if let Some(global) = plugin.global.as_init() {
-                    lock!(self).init_or_update(&global.device, &global.queue, BitDepth::U8);
-                }
-            }
-            Command::SequenceResetup => {
-                if let Some(global) = plugin.global.as_init() {
-                    lock!(self).init_or_update(&global.device, &global.queue, BitDepth::U8);
-                }
-            }
-            _ => {}
-        };
-
-        Ok(())
-    }
-}
-
-impl AdobePluginGlobal for TweakShaderGlobal {
-    fn can_load(_host_name: &str, _host_version: &str) -> bool {
-        true
-    }
-
-    fn params_setup(
+    fn render(
         &self,
-        params: &mut ae::Parameters<ParamIdx>,
-        _in_data: InData,
-        _out_data: OutData,
-    ) -> Result<(), Error> {
-        param_util::setup_static_params(params)?;
-        param_util::create_variant_backing(params)?;
+        _plugin: &mut PluginState,
+        _in_layer: &ae::Layer,
+        _out_layer: &mut ae::Layer,
+    ) -> Result<(), ae::Error> {
+        // SmartFX plugin renders through SmartRender / SmartRenderGpu.
+        Ok(())
+    }
+
+    fn do_dialog(&mut self, _plugin: &mut PluginState) -> Result<(), ae::Error> {
         Ok(())
     }
 
     fn handle_command(
         &mut self,
-        cmd: ae::Command,
-        _in_data: ae::InData,
-        mut out_data: ae::OutData,
-        _params: &mut ae::Parameters<ParamIdx>,
-    ) -> Result<(), ae::Error> {
-        match cmd {
-            ae::Command::About => {
-                out_data.set_return_msg("The Tweak shader flexible shader plugin.");
+        plugin: &mut PluginState,
+        command: Command,
+    ) -> Result<(), Error> {
+        let mut local = self.lock();
+
+        match command {
+            Command::SequenceSetup | Command::SequenceResetup => {
+                if let Some(global) = plugin.global.as_init() {
+                    let global = std::sync::Arc::clone(global);
+                    if local.src.is_some() && local.local_init.is_none() {
+                        local.init_or_update(&global, BitDepth::U8);
+                    }
+                }
+                local.visible_cache.clear();
+                local.last_ui_shader_id = None;
+                local.queue_param_visibility_reset();
             }
-            Command::GlobalSetup => {
-                let suite = ae::aegp::suites::Utility::new()?;
-
-                PLUGIN_ID
-                    .set(suite.register_with_aegp(None, "tweak_shader")?)
-                    .expect("already set");
-
-                if let TweakShaderGlobal::Uninit = self {
-                    out_data.set_return_msg("Tweak Shader Failed to initialize");
-                    return Err(ae::Error::Generic);
+            Command::UserChangedParam { param_index } => {
+                let param_id = ParamIdx::from(param_index as u8);
+                let Some(global) = plugin.global.as_init() else {
+                    return Ok(());
                 };
+                let global = std::sync::Arc::clone(global);
+
+                match param_id {
+                    ParamIdx::LoadButton => {
+                        param_util::snapshot_current_params(plugin, &mut local);
+                        if let Some(err) = local.launch_shader_selection_dialog(&global, BitDepth::U8)
+                        {
+                            safe_set_error_msg(&mut plugin.out_data, &err);
+                        }
+                        local.queue_param_visibility_reset();
+                        param_util::update_param_ui(plugin, &mut local)?;
+                    }
+                    ParamIdx::ReloadButton => {
+                        param_util::snapshot_current_params(plugin, &mut local);
+                        if let Some(err) = local.reload_last_path(&global, BitDepth::U8) {
+                            safe_set_error_msg(&mut plugin.out_data, &err);
+                        }
+                        global.audio_analyzer.invalidate_cache();
+                        local.queue_param_visibility_reset();
+                        param_util::update_param_ui(plugin, &mut local)?;
+                    }
+                    ParamIdx::UnloadButton => {
+                        param_util::snapshot_current_params(plugin, &mut local);
+                        local.unload_scene();
+                        global.audio_analyzer.invalidate_cache();
+                        param_util::update_param_ui(plugin, &mut local)?;
+                    }
+                    ParamIdx::IsImageFilter
+                    | ParamIdx::UseLayerTime
+                    | ParamIdx::AutoReload
+                    | ParamIdx::AutoBindAudio => {
+                        local.queue_param_visibility_reset();
+                        param_util::update_param_ui(plugin, &mut local)?;
+                    }
+                    _ => {
+                        param_util::snapshot_current_params(plugin, &mut local);
+                    }
+                }
+            }
+            Command::UpdateParamsUi => {
+                let auto_reload = plugin
+                    .params
+                    .get(ParamIdx::AutoReload)
+                    .ok()
+                    .and_then(|p| p.as_checkbox().ok().map(|cb| cb.value()))
+                    .unwrap_or(true);
+
+                if auto_reload {
+                    if let Some(global) = plugin.global.as_init() {
+                        let global = std::sync::Arc::clone(global);
+                        param_util::snapshot_current_params(plugin, &mut local);
+                        let (reloaded, err) = local.check_auto_reload(&global, BitDepth::U8);
+                        if reloaded {
+                            global.audio_analyzer.invalidate_cache();
+                            local.queue_param_visibility_reset();
+                            if let Some(msg) = err {
+                                safe_set_error_msg(&mut plugin.out_data, &msg);
+                            }
+                        }
+                    }
+                }
+
+                param_util::update_param_ui(plugin, &mut local)?;
+            }
+            Command::SmartPreRender { mut extra } => {
+                let bit_depth = BitDepth::from(extra.bit_depth());
+                if let Some(global) = plugin.global.as_init() {
+                    let global = std::sync::Arc::clone(global);
+
+                    let auto_reload = plugin
+                        .params
+                        .get(ParamIdx::AutoReload)
+                        .ok()
+                        .and_then(|p| p.as_checkbox().ok().map(|cb| cb.value()))
+                        .unwrap_or(true);
+
+                    if auto_reload {
+                        param_util::snapshot_current_params(plugin, &mut local);
+                        let (reloaded, err) = local.check_auto_reload(&global, bit_depth);
+                        if reloaded {
+                            global.audio_analyzer.invalidate_cache();
+                            local.queue_param_visibility_reset();
+                            if let Some(msg) = err {
+                                log::warn!("Auto-reload compile error: {msg}");
+                            }
+                        }
+                    }
+
+                    if local.src.is_some()
+                        && local
+                            .local_init
+                            .as_ref()
+                            .is_none_or(|init| init.fmt != bit_depth.to_texture_format())
+                    {
+                        local.init_or_update(&global, bit_depth);
+                    }
+
+                    if extra.what_gpu() == ae::GpuFramework::Cuda
+                        && global.supports_vulkan_external_mem
+                        && extra.bit_depth() == 32
+                    {
+                        extra.set_gpu_render_possible(true);
+                    }
+                }
+
+                let req = extra.output_request();
+                let in_data = plugin.in_data;
+                let cb = extra.callbacks();
+
+                // Checkout primary layer bounds (pixels are only checked out in SmartRender if used as filter)
+                if let Ok(res) = cb.checkout_layer(
+                    0,
+                    INPUT_LAYER_CHECKOUT_ID.idx(),
+                    &req,
+                    in_data.current_time(),
+                    in_data.time_step(),
+                    in_data.time_scale(),
+                ) {
+                    let mut result_rect: ae::Rect = res.result_rect.into();
+                    let mut max_rect: ae::Rect = res.max_result_rect.into();
+
+                    if let Some(local_init) = local.local_init.as_ref() {
+                        let is_image_filter = plugin
+                            .params
+                            .get(ParamIdx::IsImageFilter)
+                            .ok()
+                            .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
+                            .unwrap_or(true);
+
+                        let auto_bind_audio = plugin
+                            .params
+                            .get(ParamIdx::AutoBindAudio)
+                            .ok()
+                            .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
+                            .unwrap_or(true);
+
+                        let audio_gain = plugin
+                            .params
+                            .get(ParamIdx::AudioGain)
+                            .ok()
+                            .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
+                            .unwrap_or(1.0);
+
+                        let audio_smoothing = plugin
+                            .params
+                            .get(ParamIdx::AudioSmoothing)
+                            .ok()
+                            .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
+                            .unwrap_or(0.5);
+
+                        let cache_key: [u64; 3] = [
+                            local_init.compiled.id,
+                            ((audio_gain.to_bits() as u64) << 32)
+                                | (audio_smoothing.to_bits() as u64),
+                            auto_bind_audio as u64,
+                        ];
+                        let _ = cb.guid_mix_in_ptr(&cache_key);
+
+                        let mut first_image = true;
+                        for (i, (_, input)) in local_init.compiled.document.inputs.iter().enumerate()
+                        {
+                            if !input.is_user_image_input() {
+                                continue;
+                            }
+                            if first_image && is_image_filter {
+                                first_image = false;
+                                continue;
+                            }
+                            let p_idx = param_util::as_param_index(i, input);
+                            if let Ok(extra_res) = cb.checkout_layer(
+                                p_idx.idx(),
+                                p_idx.idx(),
+                                &req,
+                                in_data.current_time(),
+                                in_data.time_step(),
+                                in_data.time_scale(),
+                            ) {
+                                let er: ae::Rect = extra_res.result_rect.into();
+                                if er.right > er.left && er.bottom > er.top {
+                                    result_rect.left = result_rect.left.min(er.left);
+                                    result_rect.top = result_rect.top.min(er.top);
+                                    result_rect.right = result_rect.right.max(er.right);
+                                    result_rect.bottom = result_rect.bottom.max(er.bottom);
+                                }
+                                let em: ae::Rect = extra_res.max_result_rect.into();
+                                if em.right > em.left && em.bottom > em.top {
+                                    max_rect.left = max_rect.left.min(em.left);
+                                    max_rect.top = max_rect.top.min(em.top);
+                                    max_rect.right = max_rect.right.max(em.right);
+                                    max_rect.bottom = max_rect.bottom.max(em.bottom);
+                                }
+                            }
+                        }
+                    }
+
+                    extra.set_result_rect(result_rect);
+                    extra.set_max_result_rect(max_rect);
+                }
+            }
+            Command::SmartRender { extra } => {
+                if let Err(err) = render::render(plugin, &mut local, &extra) {
+                    log::error!("SmartRender failed: {err:?}");
+                    return Err(err);
+                }
+            }
+            Command::SmartRenderGpu { extra } => {
+                if let Err(err) = gpu_interop::render_gpu(plugin, &mut local, &extra) {
+                    log::error!("SmartRenderGpu failed: {err:?}");
+                    return Err(err);
+                }
             }
             _ => {}
         }
+
         Ok(())
     }
 }

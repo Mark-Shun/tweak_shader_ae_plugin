@@ -4,6 +4,10 @@ const PF_PLUG_IN_VERSION: u16 = 13;
 const PF_PLUG_IN_SUBVERS: u16 = 28;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(does_dialog, with_premiere, threaded_rendering, catch_panics)");
+    println!("cargo:rustc-cfg=catch_panics");
+    println!("cargo:rustc-cfg=threaded_rendering");
+
     pipl::plugin_build(vec![
         Property::Kind(PIPLType::AEEffect),
         Property::Name("TweakShader 2"),
