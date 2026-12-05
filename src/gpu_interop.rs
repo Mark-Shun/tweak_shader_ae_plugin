@@ -680,6 +680,22 @@ mod win_cuda {
             return Ok(());
         }
 
+        crate::types::log_render_path_once(
+            compiled.id,
+            32,
+            true,
+            width,
+            height,
+            audio_frame.is_some(),
+        );
+        log::debug!(
+            "GPU SmartRenderGpu: t={:.3}s {}x{} 32bpc shader_id={}",
+            frame_params.time_secs,
+            width,
+            height,
+            compiled.id,
+        );
+
         let gpu_suite = pf::suites::GPUDevice::new()?;
         let out_ptr = gpu_suite.gpu_world_data(state.in_data.effect_ref(), &mut out_layer)? as CuDevicePtr;
         let out_pitch = out_layer.buffer_stride();

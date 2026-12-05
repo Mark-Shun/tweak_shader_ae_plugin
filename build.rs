@@ -34,6 +34,7 @@ fn main() {
         Property::AE_Effect_Global_OutFlags(
             OutFlags::IDoDialog
                 | OutFlags::PixIndependent
+                | OutFlags::SequenceDataNeedsFlattening
                 | OutFlags::DeepColorAware
                 | OutFlags::SendUpdateParamsUI
                 | OutFlags::NonParamVary
@@ -42,6 +43,7 @@ fn main() {
         Property::AE_Effect_Global_OutFlags_2(
             OutFlags2::FloatColorAware
                 | OutFlags2::SupportsSmartRender
+                | OutFlags2::IMixGuidDependencies
                 | OutFlags2::SupportsThreadedRendering
                 | OutFlags2::SupportsGetFlattenedSequenceData
                 | OutFlags2::ParamGroupStartCollapsedFlag

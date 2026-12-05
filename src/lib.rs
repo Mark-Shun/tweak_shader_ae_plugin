@@ -17,11 +17,12 @@ use std::sync::OnceLock;
 
 use after_effects as ae;
 use ae::{Command, Error, InData, OutData, Parameters};
+use after_effects_sys as ae_sys;
 use ::parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 const SERDE_ID: u16 = 3;
-pub const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(240);
+pub const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(245);
 pub static PLUGIN_ID: OnceLock<i32> = OnceLock::new();
 
 #[derive(Default)]
@@ -71,10 +72,15 @@ impl AdobePluginGlobal for TweakShaderGlobal {
         &mut self,
         command: Command,
         in_data: InData,
-        out_data: OutData,
+        mut out_data: OutData,
         _params: &mut Parameters<ParamIdx>,
     ) -> Result<(), Error> {
         match command {
+            Command::About => {
+                out_data.set_return_msg(
+                    "TweakShader 2 v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                );
+            }
             Command::GlobalSetup => {
                 types::init_logging();
 
@@ -96,6 +102,15 @@ impl AdobePluginGlobal for TweakShaderGlobal {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn sync_log_level_from_params(params: &Parameters<ParamIdx>) {
+    if let Ok(choice) = params
+        .get(ParamIdx::LogLevel)
+        .and_then(|p| p.as_popup().map(|pop| pop.value()))
+    {
+        types::set_log_verbosity(types::LogVerbosity::from_ae_choice(choice));
     }
 }
 
@@ -160,7 +175,13 @@ impl AdobePluginInstance for LocalMutex {
         let mut local = self.lock();
 
         match command {
+            Command::About => {
+                plugin.out_data.set_return_msg(
+                    "TweakShader 2 v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                );
+            }
             Command::SequenceSetup | Command::SequenceResetup => {
+                sync_log_level_from_params(plugin.params);
                 if let Some(global) = plugin.global.as_init() {
                     let global = std::sync::Arc::clone(global);
                     if local.src.is_some() && local.local_init.is_none() {
@@ -173,6 +194,11 @@ impl AdobePluginInstance for LocalMutex {
             }
             Command::UserChangedParam { param_index } => {
                 let param_id = ParamIdx::from(param_index as u8);
+                if param_id == ParamIdx::LogLevel {
+                    sync_log_level_from_params(plugin.params);
+                    return Ok(());
+                }
+
                 let Some(global) = plugin.global.as_init() else {
                     return Ok(());
                 };
@@ -187,6 +213,7 @@ impl AdobePluginInstance for LocalMutex {
                         }
                         local.queue_param_visibility_reset();
                         param_util::update_param_ui(plugin, &mut local)?;
+                        plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::ReloadButton => {
                         param_util::snapshot_current_params(plugin, &mut local);
@@ -196,12 +223,15 @@ impl AdobePluginInstance for LocalMutex {
                         global.audio_analyzer.invalidate_cache();
                         local.queue_param_visibility_reset();
                         param_util::update_param_ui(plugin, &mut local)?;
+                        plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::UnloadButton => {
                         param_util::snapshot_current_params(plugin, &mut local);
                         local.unload_scene();
+                        log::info!("Unloaded shader scene");
                         global.audio_analyzer.invalidate_cache();
                         param_util::update_param_ui(plugin, &mut local)?;
+                        plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::IsImageFilter
                     | ParamIdx::UseLayerTime
@@ -209,6 +239,7 @@ impl AdobePluginInstance for LocalMutex {
                     | ParamIdx::AutoBindAudio => {
                         local.queue_param_visibility_reset();
                         param_util::update_param_ui(plugin, &mut local)?;
+                        plugin.out_data.set_force_rerender();
                     }
                     _ => {
                         param_util::snapshot_current_params(plugin, &mut local);
@@ -216,6 +247,7 @@ impl AdobePluginInstance for LocalMutex {
                 }
             }
             Command::UpdateParamsUi => {
+                sync_log_level_from_params(plugin.params);
                 let auto_reload = plugin
                     .params
                     .get(ParamIdx::AutoReload)
@@ -231,6 +263,7 @@ impl AdobePluginInstance for LocalMutex {
                         if reloaded {
                             global.audio_analyzer.invalidate_cache();
                             local.queue_param_visibility_reset();
+                            plugin.out_data.set_force_rerender();
                             if let Some(msg) = err {
                                 safe_set_error_msg(&mut plugin.out_data, &msg);
                             }
@@ -282,59 +315,91 @@ impl AdobePluginInstance for LocalMutex {
                     }
                 }
 
-                let req = extra.output_request();
+                let mut req = extra.output_request();
+                req.field = ae_sys::PF_Field_FRAME as i32;
+                req.preserve_rgb_of_zero_alpha = 1;
+                req.channel_mask = ae_sys::PF_ChannelMask_ARGB as i32;
+
                 let in_data = plugin.in_data;
                 let cb = extra.callbacks();
 
-                // Checkout primary layer bounds (pixels are only checked out in SmartRender if used as filter)
-                if let Ok(res) = cb.checkout_layer(
+                let is_image_filter = plugin
+                    .params
+                    .get(ParamIdx::IsImageFilter)
+                    .ok()
+                    .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
+                    .unwrap_or(true);
+
+                let auto_bind_audio = plugin
+                    .params
+                    .get(ParamIdx::AutoBindAudio)
+                    .ok()
+                    .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
+                    .unwrap_or(true);
+
+                let audio_gain = plugin
+                    .params
+                    .get(ParamIdx::AudioGain)
+                    .ok()
+                    .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
+                    .unwrap_or(1.0);
+
+                let audio_smoothing = plugin
+                    .params
+                    .get(ParamIdx::AudioSmoothing)
+                    .ok()
+                    .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
+                    .unwrap_or(0.5);
+
+                let (shader_id, src_hash) = if let Some(local_init) = local.local_init.as_ref() {
+                    let h = local
+                        .src
+                        .as_deref()
+                        .map(tweak_shader_core::hash_str)
+                        .unwrap_or(0);
+                    (local_init.compiled.id, h)
+                } else {
+                    (0, 0)
+                };
+
+                let cache_key: [u64; 5] = [
+                    shader_id,
+                    src_hash,
+                    ((audio_gain.to_bits() as u64) << 32) | (audio_smoothing.to_bits() as u64),
+                    auto_bind_audio as u64,
+                    is_image_filter as u64,
+                ];
+                let _ = cb.guid_mix_in_ptr(&cache_key);
+
+                log::debug!(
+                    "SmartPreRender: shader_id={shader_id}, bpc={}, gpu={:?}",
+                    extra.bit_depth(),
+                    extra.what_gpu(),
+                );
+
+                // Two-step full-frame primary checkout (avoids ROI clipping in zoomed comp views).
+                if let Ok(width_test) = cb.checkout_layer(
                     0,
-                    INPUT_LAYER_CHECKOUT_ID.idx(),
+                    INPUT_LAYER_CHECKOUT_ID.idx() - 1,
                     &req,
                     in_data.current_time(),
                     in_data.time_step(),
                     in_data.time_scale(),
                 ) {
+                    req.rect = width_test.max_result_rect;
+                    let res = cb.checkout_layer(
+                        0,
+                        INPUT_LAYER_CHECKOUT_ID.idx(),
+                        &req,
+                        in_data.current_time(),
+                        in_data.time_step(),
+                        in_data.time_scale(),
+                    )?;
+
                     let mut result_rect: ae::Rect = res.result_rect.into();
                     let mut max_rect: ae::Rect = res.max_result_rect.into();
 
                     if let Some(local_init) = local.local_init.as_ref() {
-                        let is_image_filter = plugin
-                            .params
-                            .get(ParamIdx::IsImageFilter)
-                            .ok()
-                            .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
-                            .unwrap_or(true);
-
-                        let auto_bind_audio = plugin
-                            .params
-                            .get(ParamIdx::AutoBindAudio)
-                            .ok()
-                            .and_then(|p| p.as_checkbox().ok().map(|c| c.value()))
-                            .unwrap_or(true);
-
-                        let audio_gain = plugin
-                            .params
-                            .get(ParamIdx::AudioGain)
-                            .ok()
-                            .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
-                            .unwrap_or(1.0);
-
-                        let audio_smoothing = plugin
-                            .params
-                            .get(ParamIdx::AudioSmoothing)
-                            .ok()
-                            .and_then(|p| p.as_float_slider().ok().map(|f| f.value() as f32))
-                            .unwrap_or(0.5);
-
-                        let cache_key: [u64; 3] = [
-                            local_init.compiled.id,
-                            ((audio_gain.to_bits() as u64) << 32)
-                                | (audio_smoothing.to_bits() as u64),
-                            auto_bind_audio as u64,
-                        ];
-                        let _ = cb.guid_mix_in_ptr(&cache_key);
-
                         let mut first_image = true;
                         for (i, (_, input)) in local_init.compiled.document.inputs.iter().enumerate()
                         {
@@ -374,6 +439,7 @@ impl AdobePluginInstance for LocalMutex {
 
                     extra.set_result_rect(result_rect);
                     extra.set_max_result_rect(max_rect);
+                    extra.set_returns_extra_pixels(true);
                 }
             }
             Command::SmartRender { extra } => {

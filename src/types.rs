@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,7 @@ pub enum ParamIdx {
     AudioSmoothing = 11,
     AutoBindAudio = 12,
     AudioTopicEnd = 13,
+    LogLevel = 14,
     Dynamic(u8),
 }
 
@@ -54,6 +56,7 @@ impl ParamIdx {
             ParamIdx::AudioSmoothing => 11,
             ParamIdx::AutoBindAudio => 12,
             ParamIdx::AudioTopicEnd => 13,
+            ParamIdx::LogLevel => 14,
             ParamIdx::Dynamic(x) => x as i32,
         }
     }
@@ -75,6 +78,7 @@ impl From<u8> for ParamIdx {
             11 => ParamIdx::AudioSmoothing,
             12 => ParamIdx::AutoBindAudio,
             13 => ParamIdx::AudioTopicEnd,
+            14 => ParamIdx::LogLevel,
             other => ParamIdx::Dynamic(other),
         }
     }
@@ -114,6 +118,95 @@ impl From<i16> for BitDepth {
     }
 }
 
+#[repr(u8)]
+#[derive(Eq, PartialEq, Clone, Copy, Debug)]
+pub enum LogVerbosity {
+    Off = 0,
+    Errors = 1,
+    Info = 2,
+    Trace = 3,
+}
+
+impl LogVerbosity {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => LogVerbosity::Off,
+            1 => LogVerbosity::Errors,
+            3 => LogVerbosity::Trace,
+            _ => LogVerbosity::Info,
+        }
+    }
+
+    pub fn from_ae_choice(choice: i32) -> Self {
+        match choice {
+            1 => LogVerbosity::Off,
+            2 => LogVerbosity::Errors,
+            4 => LogVerbosity::Trace,
+            _ => LogVerbosity::Info,
+        }
+    }
+
+    fn as_level_filter(self) -> log::LevelFilter {
+        match self {
+            LogVerbosity::Off => log::LevelFilter::Off,
+            LogVerbosity::Errors => log::LevelFilter::Warn,
+            LogVerbosity::Info => log::LevelFilter::Info,
+            LogVerbosity::Trace => log::LevelFilter::Debug,
+        }
+    }
+}
+
+static LOG_VERBOSITY: AtomicU8 = AtomicU8::new(LogVerbosity::Info as u8);
+static ENV_TRACE_FORCED: OnceLock<bool> = OnceLock::new();
+static LAST_RENDER_LOG_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn is_trace_env_forced() -> bool {
+    *ENV_TRACE_FORCED.get_or_init(|| {
+        std::env::var("TWEAKSHADER_TRACE")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    })
+}
+
+pub fn set_log_verbosity(verbosity: LogVerbosity) {
+    let effective = if is_trace_env_forced() {
+        LogVerbosity::Trace
+    } else {
+        verbosity
+    };
+    let prev = LOG_VERBOSITY.swap(effective as u8, Ordering::Relaxed);
+    if LOG_INIT.get().is_some() {
+        log::set_max_level(effective.as_level_filter());
+        if prev != effective as u8 {
+            log::info!("Log verbosity set to {effective:?}");
+        }
+    }
+}
+
+pub fn log_render_path_once(
+    shader_id: u64,
+    bit_depth: i16,
+    is_gpu: bool,
+    width: u32,
+    height: u32,
+    has_audio: bool,
+) {
+    let packed = (1u64 << 63)
+        | ((shader_id & 0xFFFF_FFFF) << 16)
+        | ((bit_depth as u64 & 0xFF) << 8)
+        | (is_gpu as u64);
+    if LAST_RENDER_LOG_KEY.swap(packed, Ordering::Relaxed) != packed {
+        let mode = if is_gpu {
+            "GPU CUDA-Vulkan"
+        } else {
+            "CPU SmartRender"
+        };
+        log::info!(
+            "Render path: {mode} {width}x{height} {bit_depth}-bpc (shader_id={shader_id}, audio={has_audio})"
+        );
+    }
+}
+
 struct DualLogger {
     file: Mutex<Option<BufWriter<File>>>,
 }
@@ -145,15 +238,34 @@ impl DualLogger {
 
         Some(BufWriter::new(file))
     }
+
+    fn format_timestamp() -> (u64, u64, u64, u32) {
+        let dur = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let day_secs = dur.as_secs() % 86_400;
+        let hours = day_secs / 3_600;
+        let mins = (day_secs % 3_600) / 60;
+        let secs = day_secs % 60;
+        let millis = dur.subsec_millis();
+        (hours, mins, secs, millis)
+    }
 }
 
 impl log::Log for DualLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
+        let verbosity = LogVerbosity::from_u8(LOG_VERBOSITY.load(Ordering::Relaxed));
+        let max_level = match verbosity {
+            LogVerbosity::Off => return false,
+            LogVerbosity::Errors => log::Level::Warn,
+            LogVerbosity::Info => log::Level::Info,
+            LogVerbosity::Trace => log::Level::Debug,
+        };
         let target = metadata.target();
         if target.starts_with("tweak_shader") {
-            metadata.level() <= log::Level::Info
+            metadata.level() <= max_level
         } else {
-            metadata.level() <= log::Level::Warn
+            metadata.level() <= log::Level::Warn.min(max_level)
         }
     }
 
@@ -167,14 +279,15 @@ impl log::Log for DualLogger {
 
         if let Some(mut guard) = self.file.try_lock() {
             if let Some(writer) = guard.as_mut() {
+                let (h, m, s, ms) = Self::format_timestamp();
                 let _ = writeln!(
                     writer,
-                    "[{}] {}: {}",
+                    "[{h:02}:{m:02}:{s:02}.{ms:03}] [{}] {}: {}",
                     record.level(),
                     record.target(),
                     record.args()
                 );
-                if record.level() <= log::Level::Warn {
+                if record.level() <= log::Level::Info {
                     let _ = writer.flush();
                 }
             }
@@ -195,13 +308,17 @@ static LOG_INIT: OnceLock<()> = OnceLock::new();
 
 pub fn init_logging() {
     LOG_INIT.get_or_init(|| {
+        if is_trace_env_forced() {
+            LOG_VERBOSITY.store(LogVerbosity::Trace as u8, Ordering::Relaxed);
+        }
         let logger = DUAL_LOGGER.get_or_init(|| DualLogger {
             file: Mutex::new(DualLogger::open_log_file()),
         });
         let _ = log::set_logger(logger);
-        log::set_max_level(log::LevelFilter::Info);
+        let initial = LogVerbosity::from_u8(LOG_VERBOSITY.load(Ordering::Relaxed));
+        log::set_max_level(initial.as_level_filter());
         log_panics::init();
-        log::info!("TweakShader 2 logging initialized");
+        log::info!("TweakShader 2 logging initialized (verbosity={initial:?})");
     });
 }
 
@@ -251,6 +368,9 @@ impl TweakShaderGlobal {
         }));
 
         let supports_vulkan_external_mem = crate::gpu_interop::supports_vulkan_external_memory(&device);
+        log::info!(
+            "CUDA-Vulkan external memory win32 support: {supports_vulkan_external_mem}"
+        );
         let u16_pipelines = Arc::new(U16ConversionPipelines::new(&device));
         let gpu_bgra_pipelines = Arc::new(GpuBgraPipelines::new(&device));
 
@@ -509,10 +629,28 @@ impl Local {
 
         self.last_file_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         self.last_mtime_check = Some(Instant::now());
+        let display_path = path.display().to_string();
         self.src = Some(contents);
         self.src_path = Some(path);
         self.last_ui_shader_id = None;
+        let compile_start = Instant::now();
         self.init_or_update(global, bit_depth);
+        let compile_ms = compile_start.elapsed().as_secs_f32() * 1000.0;
+
+        if let Some(init) = self.local_init.as_ref() {
+            if let Some(err) = init.build_error.as_ref() {
+                log::warn!("Shader '{display_path}' failed compile in {compile_ms:.1} ms: {err}");
+            } else {
+                log::info!(
+                    "Loaded shader '{}' (id={}, lang={:?}, inputs={}, fmt={:?}, compiled in {compile_ms:.1} ms)",
+                    display_path,
+                    init.compiled.id,
+                    init.compiled.language,
+                    init.compiled.document.inputs.len(),
+                    init.fmt,
+                );
+            }
+        }
 
         self.local_init
             .as_ref()

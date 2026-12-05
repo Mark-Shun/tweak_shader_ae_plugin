@@ -114,6 +114,23 @@ pub fn render(
         return Ok(());
     }
 
+    crate::types::log_render_path_once(
+        compiled.id,
+        bit_depth,
+        false,
+        width,
+        height,
+        audio_frame.is_some(),
+    );
+    log::debug!(
+        "CPU SmartRender: t={:.3}s {}x{} {}bpc shader_id={}",
+        frame_params.time_secs,
+        width,
+        height,
+        bit_depth,
+        compiled.id,
+    );
+
     let limits = global.device.limits();
     let buffer_size = out_stride as u64 * height as u64;
     if buffer_size > limits.max_buffer_size {

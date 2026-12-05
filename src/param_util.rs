@@ -7,7 +7,7 @@ use tweak_shader_core::InputType;
 
 pub const MAX_INPUTS: i32 = 32;
 pub const PARAM_TYPE_COUNT: i32 = 7;
-pub const STATIC_PARAMS_OFFSET: i32 = ParamIdx::AudioTopicEnd.idx() + 1;
+pub const STATIC_PARAMS_OFFSET: i32 = ParamIdx::LogLevel.idx() + 1;
 pub const PARAM_COUNT: i32 = (PARAM_TYPE_COUNT * MAX_INPUTS) + STATIC_PARAMS_OFFSET;
 
 #[repr(i32)]
@@ -199,7 +199,19 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
         },
     )?;
 
-    // Register dynamic slots (indices 14 .. 237)
+    params.add_with_flags(
+        ParamIdx::LogLevel,
+        "Log Level",
+        ae::PopupDef::setup(|p| {
+            p.set_options(&["Off", "Errors", "Info", "Trace"]);
+            p.set_default(3);
+            p.set_value(3);
+        }),
+        ParamFlag::SUPERVISE | ParamFlag::CANNOT_TIME_VARY,
+        ParamUIFlags::NONE,
+    )?;
+
+    // Register dynamic slots (indices 15 .. 238)
     for i in 0..MAX_INPUTS {
         let base = STATIC_PARAMS_OFFSET + i * PARAM_TYPE_COUNT;
 
@@ -497,6 +509,14 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
         )?;
     }
 
+    batch.set_visible(
+        plugin_id,
+        ParamIdx::LogLevel.idx(),
+        true,
+        &mut local.visible_cache,
+        force_sync,
+    )?;
+
     if !has_shader {
         for raw_idx in STATIC_PARAMS_OFFSET..PARAM_COUNT {
             batch.set_visible(
@@ -510,6 +530,13 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
         return Ok(());
     }
 
+    let is_image_filter = state
+        .params
+        .get(ParamIdx::IsImageFilter)
+        .ok()
+        .and_then(|p| p.as_checkbox().ok().map(|cb| cb.value()))
+        .unwrap_or(true);
+
     // Collect desired active dynamic params and check if labels/defaults need refresh
     let mut active_mask = vec![false; PARAM_COUNT as usize];
     let compiled = std::sync::Arc::clone(&local.local_init.as_ref().unwrap().compiled);
@@ -520,6 +547,7 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
                 .as_ref()
                 .is_some_and(|l| l.param_visibility_dirty);
 
+    let mut hidden_first_image = false;
     for (i, (_, input)) in compiled
         .document
         .inputs
@@ -528,6 +556,10 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
         .take(MAX_INPUTS as usize)
     {
         if !input.is_ae_param_input() {
+            continue;
+        }
+        if input.is_user_image_input() && is_image_filter && !hidden_first_image {
+            hidden_first_image = true;
             continue;
         }
         let param_idx = as_param_index(i, input);
