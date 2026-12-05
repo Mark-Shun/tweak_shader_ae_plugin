@@ -1,67 +1,46 @@
-name: Test
+name: Build
 
-on: [push]
+on:
+  push:
+    branches: [ main, performance-enhancement ]
+  pull_request:
+    branches: [ main ]
 
 jobs:
-  build_mac:
+  build_macos:
     runs-on: macos-latest
-    environment: build # macos build env
     steps:
       - uses: actions/checkout@v4
-      - name: Install the Apple certificate and provisioning profile
-        env:
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
-          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-        run: |
-          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
-          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security import $CERTIFICATE_PATH -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
-          security list-keychain -d user -s $KEYCHAIN_PATH
-
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - name: Build and test
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Run workspace unit tests
+        run: cargo test --workspace --lib
+      - name: Build macOS universal plugin
         run: |
-          cargo install just
-          just release
-
-      - name: Zip plugin bundle
-        run: |
-          cd target/release
-          zip -r TweakShader.plugin.zip TweakShader.plugin
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/release/TweakShader2.plugin/Contents/MacOS
+          lipo -create -output target/release/TweakShader2.plugin/Contents/MacOS/TweakShader2 \
+            target/aarch64-apple-darwin/release/libtweak_shader2_ae.dylib \
+            target/x86_64-apple-darwin/release/libtweak_shader2_ae.dylib
+      - uses: actions/upload-artifact@v4
         with:
-          name: macos-build-universal
-          path: target/release/TweakShader.plugin.zip
-          if-no-files-found: error
+          name: TweakShader2-macos
+          path: target/release/TweakShader2.plugin
 
-  build_win:
+  build_windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build and test
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Build Windows plugin
         run: |
-          cargo install just
-          just release
-      - name: Create artifact
-        uses: actions/upload-artifact@v4
+          cargo build --release --workspace
+          Copy-Item -Force target\release\tweak_shader2_ae.dll target\release\TweakShader2.aex
+      - uses: actions/upload-artifact@v4
         with:
-          name: win-build
-          path: target/release/TweakShader.aex
-          if-no-files-found: error
+          name: TweakShader2-windows
+          path: target/release/TweakShader2.aex

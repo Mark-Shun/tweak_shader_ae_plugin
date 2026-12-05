@@ -296,3 +296,71 @@ void main() {
         other => panic!("unexpected error variant: {other:?}"),
     }
 }
+
+#[test]
+fn headless_gpu_example_audio_glsl_and_abstract_wgsl() {
+    let Some((device, queue)) = create_test_device() else {
+        return;
+    };
+
+    let cache = PipelineCache::new();
+    let audio_glsl = include_str!("../../../example_shaders/audio_reactive_spectrum.glsl");
+    let plasma_wgsl = include_str!("../../../example_shaders/abstract_plasma.wgsl");
+
+    let compiled_glsl = cache
+        .get_or_compile(audio_glsl, TextureFormat::Rgba8Unorm, None, &device)
+        .expect("audio_reactive_spectrum.glsl compile failed");
+    let mut glsl_inst = RenderInstance::from_compiled(compiled_glsl, &device, &queue);
+    let audio_bytes = vec![180u8; 512 * 2 * 4];
+    glsl_inst.load_texture(
+        "iChannel0",
+        tweak_shader_core::TextureDesc {
+            width: 512,
+            height: 2,
+            stride: None,
+            data: &audio_bytes,
+            format: TextureFormat::Rgba8Unorm,
+        },
+        &device,
+        &queue,
+    );
+    for (_, band) in glsl_inst.iter_audio_band_inputs_mut() {
+        band.value.current = 0.65;
+    }
+    let glsl_out = render_test_frame(
+        &device,
+        &queue,
+        &mut glsl_inst,
+        64,
+        64,
+        TextureFormat::Rgba8Unorm,
+        false,
+    );
+    assert_eq!(glsl_out.len(), 64 * 64 * 4);
+    assert!(
+        glsl_out.iter().any(|&b| b != 0),
+        "audio_reactive_spectrum rendered all zeros"
+    );
+
+    let compiled_wgsl = cache
+        .get_or_compile(plasma_wgsl, TextureFormat::Rgba8Unorm, None, &device)
+        .expect("abstract_plasma.wgsl compile failed");
+    let mut wgsl_inst = RenderInstance::from_compiled(compiled_wgsl, &device, &queue);
+    for (_, band) in wgsl_inst.iter_audio_band_inputs_mut() {
+        band.value.current = 0.5;
+    }
+    let wgsl_out = render_test_frame(
+        &device,
+        &queue,
+        &mut wgsl_inst,
+        64,
+        64,
+        TextureFormat::Rgba8Unorm,
+        false,
+    );
+    assert_eq!(wgsl_out.len(), 64 * 64 * 4);
+    assert!(
+        wgsl_out.iter().any(|&b| b != 0),
+        "abstract_plasma rendered all zeros"
+    );
+}

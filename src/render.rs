@@ -54,13 +54,13 @@ pub fn render(
 
     let compiled = {
         let Some(local_init) = instance.local_init.as_ref() else {
-            return Err(Error::Generic);
+            return passthrough_layer(extra, bit_depth);
         };
         if local_init.fmt != readback_fmt.shader_texture_format() {
             // Ensure compiled for the active bit depth
             instance.init_or_update(&global, bit_depth.into());
             let Some(local_init) = instance.local_init.as_ref() else {
-                return Err(Error::Generic);
+                return passthrough_layer(extra, bit_depth);
             };
             Arc::clone(&local_init.compiled)
         } else {
@@ -262,9 +262,51 @@ pub fn render(
 
     if let Err(err) = render_res {
         log::error!("TweakShader2 render failed: {err}");
-        state.out_data.set_error_msg(&err);
+        let mut end = err.len().min(250);
+        while end > 0 && !err.is_char_boundary(end) {
+            end -= 1;
+        }
+        state.out_data.set_error_msg(&err[..end]);
     }
 
+    Ok(())
+}
+
+fn passthrough_layer(extra: &SmartRenderExtra, bit_depth: i16) -> Result<(), Error> {
+    let cb = extra.callbacks();
+    let Some(mut out_layer) = cb.checkout_output()? else {
+        return Ok(());
+    };
+    let in_id = INPUT_LAYER_CHECKOUT_ID.idx() as u32;
+    let Ok(Some(in_layer)) = cb.checkout_layer_pixels(in_id) else {
+        return Ok(());
+    };
+    let checked = CheckedOutLayer {
+        cb,
+        checkout_id: in_id,
+        layer: in_layer,
+    };
+
+    let bpp = match bit_depth {
+        16 => 8usize,
+        32 => 16usize,
+        _ => 4usize,
+    };
+    let copy_w = (out_layer.width().min(checked.layer.width())).max(0) as usize;
+    let copy_h = (out_layer.height().min(checked.layer.height())).max(0) as usize;
+    let in_stride = checked.layer.buffer_stride();
+    let out_stride = out_layer.buffer_stride();
+
+    if copy_w > 0 && copy_h > 0 {
+        crate::swizzle::copy_rows(
+            checked.layer.buffer(),
+            in_stride,
+            out_layer.buffer_mut(),
+            out_stride,
+            copy_w * bpp,
+            copy_h,
+        );
+    }
     Ok(())
 }
 

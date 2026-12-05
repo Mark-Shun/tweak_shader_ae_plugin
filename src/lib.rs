@@ -284,7 +284,8 @@ impl AdobePluginInstance for LocalMutex {
                         local.init_or_update(&global, bit_depth);
                     }
 
-                    if extra.what_gpu() == ae::GpuFramework::Cuda
+                    if local.local_init.is_some()
+                        && extra.what_gpu() == ae::GpuFramework::Cuda
                         && global.supports_vulkan_external_mem
                         && extra.bit_depth() == 32
                     {

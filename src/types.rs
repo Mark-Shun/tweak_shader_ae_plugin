@@ -200,6 +200,7 @@ pub fn init_logging() {
         });
         let _ = log::set_logger(logger);
         log::set_max_level(log::LevelFilter::Info);
+        log_panics::init();
         log::info!("TweakShader 2 logging initialized");
     });
 }
