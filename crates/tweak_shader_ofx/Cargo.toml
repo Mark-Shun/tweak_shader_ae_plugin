@@ -1,0 +1,18 @@
+[package]
+name = "tweak_shader_sf_edit_ofx"
+version = "2.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tweak_shader_core = { path = "../tweak_shader_core" }
+tweak_shader_audio = { path = "../tweak_shader_audio", features = ["file-decoder"] }
+parking_lot = "0.13"
+pollster = "1.0"
+log = { version = "0.4", features = ["std"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+win_dbg_logger = "0.1"

@@ -12,7 +12,9 @@ use nom::{
     number::complete::float,
     sequence::{delimited, pair, preceded, separated_pair, tuple},
 };
-use std::{collections::BTreeMap, str::FromStr};
+use indexmap::IndexMap;
+use std::collections::HashMap;
+use std::str::FromStr;
 use thiserror::Error;
 use wgpu::naga::ShaderStage;
 
@@ -22,12 +24,92 @@ pub enum ShaderLanguage {
     Wgsl,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityOp {
+    Eq,
+    Ne,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibilityClause {
+    pub target: String,
+    pub op: VisibilityOp,
+    pub values: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibilityCondition {
+    pub clauses: Vec<VisibilityClause>,
+}
+
+impl VisibilityCondition {
+    /// Parses conjunction expressions such as `"pattern_source==1,2 && wrap_mode!=0"`.
+    pub fn parse(expr: &str) -> Result<Self, String> {
+        let mut clauses = Vec::new();
+        for raw_clause in expr.split("&&") {
+            let clause = raw_clause.trim();
+            if clause.is_empty() {
+                return Err(format!("empty clause in show_if expression `{expr}`"));
+            }
+            let (target_raw, op, rhs_raw) = if let Some((l, r)) = clause.split_once("==") {
+                (l, VisibilityOp::Eq, r)
+            } else if let Some((l, r)) = clause.split_once("!=") {
+                (l, VisibilityOp::Ne, r)
+            } else {
+                return Err(format!(
+                    "expected `==` or `!=` in show_if clause `{clause}`"
+                ));
+            };
+            let target = target_raw.trim();
+            if target.is_empty() {
+                return Err(format!("missing target parameter in show_if `{clause}`"));
+            }
+            let mut values = Vec::new();
+            for tok in rhs_raw.split(',') {
+                let t = tok.trim();
+                let parsed = match t.to_ascii_lowercase().as_str() {
+                    "true" => 1,
+                    "false" => 0,
+                    _ => t.parse::<i32>().map_err(|_| {
+                        format!("invalid integer/bool token `{t}` in show_if `{clause}`")
+                    })?,
+                };
+                values.push(parsed);
+            }
+            if values.is_empty() {
+                return Err(format!("missing comparison values in show_if `{clause}`"));
+            }
+            clauses.push(VisibilityClause {
+                target: target.to_owned(),
+                op,
+                values,
+            });
+        }
+        Ok(Self { clauses })
+    }
+
+    /// Evaluates all clauses against a parameter-value lookup closure.
+    /// Unknown driver parameters fail open (`true`) so broken refs never trap controls.
+    pub fn evaluate(&self, mut lookup: impl FnMut(&str) -> Option<i32>) -> bool {
+        self.clauses.iter().all(|clause| {
+            let Some(actual) = lookup(&clause.target) else {
+                return true;
+            };
+            match clause.op {
+                VisibilityOp::Eq => clause.values.contains(&actual),
+                VisibilityOp::Ne => !clause.values.contains(&actual),
+            }
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Document {
     pub utility_block_name: Option<String>,
     pub stage: ShaderStage,
     pub language: Option<ShaderLanguage>,
-    pub inputs: BTreeMap<String, InputType>,
+    pub inputs: IndexMap<String, InputType>,
+    pub input_visibility: HashMap<String, VisibilityCondition>,
     pub passes: Vec<RenderPass>,
     pub relays: Vec<Relay>,
     pub buffers: Vec<Buffer>,
@@ -46,7 +128,8 @@ impl Default for Document {
             targets: vec![],
             samplers: vec![],
             relays: vec![],
-            inputs: BTreeMap::new(),
+            inputs: IndexMap::new(),
+            input_visibility: HashMap::new(),
         }
     }
 }
@@ -234,7 +317,7 @@ impl FromStr for Relay {
     }
 }
 
-struct InputEntry(String, InputType);
+struct InputEntry(String, InputType, Option<VisibilityCondition>);
 
 impl FromStr for InputEntry {
     type Err = Error;
@@ -247,14 +330,21 @@ impl FromStr for InputEntry {
             return Err(Error::MalformedInput(input.into()));
         };
 
+        let show_if = if let Some(raw_cond) = seek::<String>(rest, "show_if") {
+            let expr = raw_cond?;
+            Some(VisibilityCondition::parse(&expr).map_err(bail)?)
+        } else {
+            None
+        };
+
         match type_id.as_str() {
             "color" => {
                 let (name, color) = create_input(rest).map_err(bail)?;
-                Ok(InputEntry(name, InputType::Color(color)))
+                Ok(InputEntry(name, InputType::Color(color), show_if))
             }
             "float" => {
                 let (name, float) = create_input(rest).map_err(bail)?;
-                Ok(InputEntry(name, InputType::Float(float)))
+                Ok(InputEntry(name, InputType::Float(float), show_if))
             }
             "int" => {
                 let (name, int) = create_input(rest).map_err(bail)?;
@@ -271,20 +361,24 @@ impl FromStr for InputEntry {
                     None
                 };
 
-                Ok(InputEntry(name, InputType::Int(int, list)))
+                Ok(InputEntry(name, InputType::Int(int, list), show_if))
             }
             "point" => {
                 let (name, point) = create_input(rest).map_err(bail)?;
-                Ok(InputEntry(name, InputType::Point(point)))
+                Ok(InputEntry(name, InputType::Point(point), show_if))
             }
             "bool" => {
                 let (name, booli) = create_input::<ShaderBool, _>(rest).map_err(bail)?;
-                Ok(InputEntry(name, InputType::Bool(booli)))
+                Ok(InputEntry(name, InputType::Bool(booli), show_if))
             }
             "image" => {
                 let name = seek(rest, "name").ok_or_else(|| Error::MissingName(input.into()))?;
                 let name: String = name.map_err(|e| map_input_err(format!("{e}"), input))?;
-                Ok(InputEntry(name, InputType::Image(TextureStatus::Uninit)))
+                Ok(InputEntry(
+                    name,
+                    InputType::Image(TextureStatus::Uninit),
+                    show_if,
+                ))
             }
             "audio" => {
                 let name = seek(rest, "name").ok_or_else(|| Error::MissingName(input.into()))?;
@@ -292,6 +386,7 @@ impl FromStr for InputEntry {
                 Ok(InputEntry(
                     name,
                     InputType::AudioTexture(TextureStatus::Uninit),
+                    show_if,
                 ))
             }
             "audio_band" => {
@@ -342,6 +437,7 @@ impl FromStr for InputEntry {
                 Ok(InputEntry(
                     name,
                     InputType::AudioBand(AudioBandInput { value, kind }),
+                    show_if,
                 ))
             }
             _ => Err(Error::UnknownType(input.into())),
@@ -560,7 +656,10 @@ pub fn parse_document(input: &str) -> Result<Document, Error> {
         } else if let Some(sampler) = line.strip_prefix("#pragma sampler") {
             desc.samplers.push(sampler.parse()?);
         } else if let Some(input_str) = line.strip_prefix("#pragma input") {
-            let InputEntry(name, entry) = input_str.parse()?;
+            let InputEntry(name, entry, show_if) = input_str.parse()?;
+            if let Some(cond) = show_if {
+                desc.input_visibility.insert(name.clone(), cond);
+            }
             desc.inputs.insert(name, entry);
         }
     }

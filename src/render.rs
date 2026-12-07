@@ -176,7 +176,7 @@ pub fn render(
         let mut encoder = global
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("TweakShaderSF Frame Encoder"),
+                label: Some("TweakShaderSFEdit Frame Encoder"),
             });
 
         // Upload audio texture(s)
@@ -292,7 +292,7 @@ pub fn render(
     });
 
     if let Err(err) = render_res {
-        log::error!("TweakShaderSF render failed: {err}");
+        log::error!("TweakShaderSFEdit render failed: {err}");
         let mut end = err.len().min(250);
         while end > 0 && !err.is_char_boundary(end) {
             end -= 1;
@@ -389,6 +389,10 @@ pub fn collect_frame_params(
         if first_image && is_image_filter {
             first_image = false;
             image_layers.push((name.clone(), INPUT_LAYER_CHECKOUT_ID));
+            continue;
+        }
+        if !param_util::is_input_visible(state.params, &compiled.document, name) {
+            null_images.push(name.clone());
             continue;
         }
         let param = ParamDef::checkout(

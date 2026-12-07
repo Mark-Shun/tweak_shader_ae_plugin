@@ -1,3 +1,5 @@
+use std::ffi::{c_char, c_void};
+
 use crate::types::{Local, ParamIdx, SavedParamValue};
 use after_effects as ae;
 use after_effects::aegp::DynamicStreamFlags;
@@ -5,7 +7,34 @@ use after_effects::{Error, ParamFlag, ParamUIFlags};
 use after_effects_sys::PF_Pixel;
 use tweak_shader_core::InputType;
 
-pub const MAX_INPUTS: i32 = 32;
+unsafe extern "C" {
+    fn malloc(size: usize) -> *mut c_void;
+    #[cfg(test)]
+    fn free(ptr: *mut c_void);
+}
+
+/// Allocates a fresh NUL-terminated CRT string buffer via `malloc` for `PF_PopupDef.u.namesptr`.
+///
+/// After Effects stores `namesptr` from `PF_UpdateParamUI` and later frees it inside
+/// `TDB.dll!TDB_Stream::~TDB_Stream()` via `ucrtbase.dll!_free_base()` (on Render Queue
+/// teardown or effect deletion). Each update must hand AE an unshared CRT-allocated buffer.
+fn alloc_crt_cstring(joined: &str) -> *const c_char {
+    let sanitized = joined.replace('\0', " ");
+    let bytes = sanitized.as_bytes();
+    let len = bytes.len();
+    // Allocate `len + 1` bytes for the trailing NUL terminator on the shared process CRT heap.
+    let ptr = unsafe { malloc(len + 1) } as *mut u8;
+    if ptr.is_null() {
+        return std::ptr::null();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+        *ptr.add(len) = 0;
+    }
+    ptr as *const c_char
+}
+
+pub const MAX_INPUTS: i32 = 48;
 pub const PARAM_TYPE_COUNT: i32 = 7;
 pub const STATIC_PARAMS_OFFSET: i32 = ParamIdx::LogLevel.idx() + 1;
 pub const PARAM_COUNT: i32 = (PARAM_TYPE_COUNT * MAX_INPUTS) + STATIC_PARAMS_OFFSET;
@@ -47,7 +76,7 @@ pub fn as_param_index(index: usize, variant: &InputType) -> ParamIdx {
     };
 
     let raw = ((index as i32) * PARAM_TYPE_COUNT) + STATIC_PARAMS_OFFSET + variant_offset;
-    ParamIdx::Dynamic(raw.clamp(STATIC_PARAMS_OFFSET, u8::MAX as i32) as u8)
+    ParamIdx::Dynamic(raw.clamp(STATIC_PARAMS_OFFSET, u16::MAX as i32) as u16)
 }
 
 fn truncate_ae_name(name: &str) -> &str {
@@ -211,11 +240,11 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
         ParamUIFlags::NONE,
     )?;
 
-    // Register dynamic slots (indices 15 .. 238)
+    // Register dynamic slots (indices 15 .. 350)
     for i in 0..MAX_INPUTS {
         let base = STATIC_PARAMS_OFFSET + i * PARAM_TYPE_COUNT;
 
-        let float_idx = ParamIdx::Dynamic((base + Variant::Float as i32) as u8);
+        let float_idx = ParamIdx::Dynamic((base + Variant::Float as i32) as u16);
         params.add(
             float_idx,
             &format!("Float {}", i + 1),
@@ -230,7 +259,7 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
             }),
         )?;
 
-        let int_idx = ParamIdx::Dynamic((base + Variant::Int as i32) as u8);
+        let int_idx = ParamIdx::Dynamic((base + Variant::Int as i32) as u16);
         params.add(
             int_idx,
             &format!("Int {}", i + 1),
@@ -244,18 +273,25 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
             }),
         )?;
 
-        let list_idx = ParamIdx::Dynamic((base + Variant::IntList as i32) as u8);
-        params.add(
+        let list_idx = ParamIdx::Dynamic((base + Variant::IntList as i32) as u16);
+        params.add_with_flags(
             list_idx,
             &format!("Choice {}", i + 1),
             ae::PopupDef::setup(|p| {
-                p.set_options(&["Option 1"]);
+                // AE fixes a popup stream's valid choice range at ParamsSetup time;
+                // register 16 slots so PF_UpdateParamUI can shrink & relabel per shader.
+                p.set_options(&[
+                    "1", "2", "3", "4", "5", "6", "7", "8",
+                    "9", "10", "11", "12", "13", "14", "15", "16",
+                ]);
                 p.set_default(1);
                 p.set_value(1);
             }),
+            ParamFlag::SUPERVISE,
+            ParamUIFlags::NONE,
         )?;
 
-        let point_idx = ParamIdx::Dynamic((base + Variant::Point as i32) as u8);
+        let point_idx = ParamIdx::Dynamic((base + Variant::Point as i32) as u16);
         params.add(
             point_idx,
             &format!("Point {}", i + 1),
@@ -265,8 +301,8 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
             }),
         )?;
 
-        let bool_idx = ParamIdx::Dynamic((base + Variant::Bool as i32) as u8);
-        params.add(
+        let bool_idx = ParamIdx::Dynamic((base + Variant::Bool as i32) as u16);
+        params.add_with_flags(
             bool_idx,
             &format!("Toggle {}", i + 1),
             ae::CheckBoxDef::setup(|cb| {
@@ -274,9 +310,11 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
                 cb.set_value(false);
                 cb.set_label("");
             }),
+            ParamFlag::SUPERVISE,
+            ParamUIFlags::NONE,
         )?;
 
-        let color_idx = ParamIdx::Dynamic((base + Variant::Color as i32) as u8);
+        let color_idx = ParamIdx::Dynamic((base + Variant::Color as i32) as u16);
         params.add(
             color_idx,
             &format!("Color {}", i + 1),
@@ -292,7 +330,7 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
             }),
         )?;
 
-        let image_idx = ParamIdx::Dynamic((base + Variant::Image as i32) as u8);
+        let image_idx = ParamIdx::Dynamic((base + Variant::Image as i32) as u16);
         params.add(
             image_idx,
             &format!("Texture {}", i + 1),
@@ -309,7 +347,7 @@ pub fn params_setup(params: &mut ae::Parameters<ParamIdx>) -> Result<(), Error> 
         Some(ParamIdx::AudioTopicEnd.idx() as usize)
     );
     debug_assert_eq!(
-        params.index(ParamIdx::Dynamic(STATIC_PARAMS_OFFSET as u8)),
+        params.index(ParamIdx::Dynamic(STATIC_PARAMS_OFFSET as u16)),
         Some(STATIC_PARAMS_OFFSET as usize)
     );
 
@@ -413,7 +451,47 @@ impl StreamBatch {
     }
 }
 
-pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Result<(), Error> {
+pub fn read_driver_int_value(
+    params: &ae::Parameters<ParamIdx>,
+    doc: &tweak_shader_core::parsing::Document,
+    target_name: &str,
+) -> Option<i32> {
+    let (idx, (_, input)) = doc
+        .inputs
+        .iter()
+        .enumerate()
+        .find(|(_, (k, _))| k.as_str() == target_name)?;
+    let param_idx = as_param_index(idx, input);
+    let def = params.get(param_idx).ok()?;
+    let param = def.as_param().ok()?;
+    match (param, input) {
+        (ae::Param::Popup(pop), InputType::Int(_, Some(labels))) => {
+            let choice_idx = (pop.value() - 1).max(0) as usize;
+            labels.get(choice_idx).map(|(_, v)| *v)
+        }
+        (ae::Param::Popup(pop), _) => Some(pop.value()),
+        (ae::Param::CheckBox(cb), _) => Some(if cb.value() { 1 } else { 0 }),
+        (ae::Param::Slider(sl), _) => Some(sl.value()),
+        _ => None,
+    }
+}
+
+pub fn is_input_visible(
+    params: &ae::Parameters<ParamIdx>,
+    doc: &tweak_shader_core::parsing::Document,
+    input_name: &str,
+) -> bool {
+    let Some(cond) = doc.input_visibility.get(input_name) else {
+        return true;
+    };
+    cond.evaluate(|target| read_driver_int_value(params, doc, target))
+}
+
+pub fn update_param_ui(
+    state: &mut crate::PluginState,
+    local: &mut Local,
+    allow_value_change: bool,
+) -> Result<(), Error> {
     let force_sync = local.visible_cache.len() != PARAM_COUNT as usize;
     if force_sync {
         // Initialize opposite of default visibility on first pass so hidden params get hidden cleanly once
@@ -537,8 +615,6 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
         .and_then(|p| p.as_checkbox().ok().map(|cb| cb.value()))
         .unwrap_or(true);
 
-    // Collect desired active dynamic params and check if labels/defaults need refresh
-    let mut active_mask = vec![false; PARAM_COUNT as usize];
     let compiled = std::sync::Arc::clone(&local.local_init.as_ref().unwrap().compiled);
     let needs_param_meta_update =
         local.last_ui_shader_id != Some(compiled.id)
@@ -547,8 +623,180 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
                 .as_ref()
                 .is_some_and(|l| l.param_visibility_dirty);
 
+    if needs_param_meta_update {
+        let param_util_suite = ae::pf::suites::ParamUtils::new()?;
+
+        for (i, (name, input)) in compiled
+            .document
+            .inputs
+            .iter()
+            .enumerate()
+            .take(MAX_INPUTS as usize)
+        {
+            if !input.is_ae_param_input() {
+                continue;
+            }
+
+            let param_idx = as_param_index(i, input);
+            let ae_idx = param_idx.idx();
+            let saved = variant_tag(input)
+                .and_then(|tag| local.saved_params.get(&(name.clone(), tag)).cloned());
+            let in_data = state.in_data;
+
+            let mut orig_def = state.params.get_mut(param_idx)?;
+            let ae_name = truncate_ae_name(name);
+            let _ = orig_def.set_name(ae_name);
+            // Pass a local copy to PF_UpdateParamUI so AE's live params[ae_idx] pointers
+            // (especially PF_PopupDef.u.namesptr) are never aliased or double-freed.
+            let mut ui_def = ae::ParamDef::new(in_data);
+            *ui_def.as_mut() = *orig_def.as_ref();
+            let _ = ui_def.set_name(ae_name);
+
+            match (ui_def.as_param_mut()?, input) {
+                (ae::Param::CheckBox(mut cb), InputType::Bool(b)) => {
+                    let default_val = b.default.is_true();
+                    cb.set_default(default_val);
+                    if allow_value_change {
+                        let restored = match saved {
+                            Some(SavedParamValue::Bool(v)) => v,
+                            _ => b.current.is_true(),
+                        };
+                        cb.set_value(restored);
+                        if let Ok(ae::Param::CheckBox(mut orig_cb)) = orig_def.as_param_mut() {
+                            orig_cb.set_value(restored);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                }
+                (ae::Param::Color(mut co), InputType::Color(c)) => {
+                    let def_px = rgba_f32_to_pixel8(c.default);
+                    co.set_default(def_px);
+                    if allow_value_change {
+                        let val_px = match saved {
+                            Some(SavedParamValue::Color(r, g, b, a)) => PF_Pixel {
+                                red: r,
+                                green: g,
+                                blue: b,
+                                alpha: a,
+                            },
+                            _ => rgba_f32_to_pixel8(c.current),
+                        };
+                        co.set_value(val_px);
+                        if let Ok(ae::Param::Color(mut orig_co)) = orig_def.as_param_mut() {
+                            orig_co.set_value(val_px);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                }
+                (ae::Param::FloatSlider(mut fl), InputType::Float(f)) => {
+                    let (vmin, vmax) = ordered_bounds_f32(f.min, f.max);
+                    fl.set_valid_min(vmin);
+                    fl.set_valid_max(vmax);
+                    fl.set_slider_min(vmin);
+                    fl.set_slider_max(vmax);
+                    fl.set_default(f.default as f64);
+                    if allow_value_change {
+                        let val = match saved {
+                            Some(SavedParamValue::Float(v)) => v.clamp(vmin as f64, vmax as f64),
+                            _ => f.current as f64,
+                        };
+                        fl.set_value(val);
+                        if let Ok(ae::Param::FloatSlider(mut orig_fl)) = orig_def.as_param_mut() {
+                            orig_fl.set_value(val);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                }
+                (ae::Param::Slider(mut sl), InputType::Int(iv, None)) => {
+                    let (vmin, vmax) = ordered_bounds_i32(iv.min, iv.max);
+                    sl.set_valid_min(vmin);
+                    sl.set_valid_max(vmax);
+                    sl.set_slider_min(vmin);
+                    sl.set_slider_max(vmax);
+                    sl.set_default(iv.default);
+                    if allow_value_change {
+                        let val = match saved {
+                            Some(SavedParamValue::Int(v)) => v.clamp(vmin, vmax),
+                            _ => iv.current,
+                        };
+                        sl.set_value(val);
+                        if let Ok(ae::Param::Slider(mut orig_sl)) = orig_def.as_param_mut() {
+                            orig_sl.set_value(val);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                }
+                (ae::Param::Popup(mut popup), InputType::Int(iv, Some(labels))) => {
+                    let option_names: Vec<&str> = if labels.is_empty() {
+                        vec!["Option 1"]
+                    } else {
+                        labels.iter().map(|(label, _)| label.as_str()).collect()
+                    };
+                    let joined = option_names.join("|");
+                    let names_ptr = alloc_crt_cstring(&joined);
+                    let count = option_names.len() as i16;
+
+                    let default_choice = labels
+                        .iter()
+                        .position(|(_, v)| *v == iv.default)
+                        .map(|idx| (idx + 1) as i32)
+                        .unwrap_or(1);
+                    popup.set_default(default_choice);
+
+                    if allow_value_change {
+                        let current_choice = match saved {
+                            Some(SavedParamValue::Int(v)) => {
+                                v.clamp(1, option_names.len().max(1) as i32)
+                            }
+                            _ => labels
+                                .iter()
+                                .position(|(_, v)| *v == iv.current)
+                                .map(|idx| (idx + 1) as i32)
+                                .unwrap_or(default_choice),
+                        };
+                        popup.set_value(current_choice);
+                        if let Ok(ae::Param::Popup(mut orig_popup)) = orig_def.as_param_mut() {
+                            orig_popup.set_value(current_choice);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                    drop(popup);
+
+                    if !names_ptr.is_null() {
+                        ui_def.as_mut().u.pd.u.namesptr = names_ptr;
+                        ui_def.as_mut().u.pd.num_choices = count;
+                    }
+                }
+                (ae::Param::Point(mut pt), InputType::Point(p)) => {
+                    pt.set_default((p.default[0], p.default[1]));
+                    if allow_value_change {
+                        let val = match saved {
+                            Some(SavedParamValue::Point(x, y)) => (x, y),
+                            _ => (p.current[0], p.current[1]),
+                        };
+                        pt.set_value(val);
+                        if let Ok(ae::Param::Point(mut orig_pt)) = orig_def.as_param_mut() {
+                            orig_pt.set_value(val);
+                        }
+                        orig_def.set_value_changed();
+                    }
+                }
+                _ => {}
+            }
+
+            param_util_suite.update_param_ui(in_data.effect(), ae_idx, &ui_def)?;
+        }
+
+        local.last_ui_shader_id = Some(compiled.id);
+        if let Some(init) = local.local_init.as_mut() {
+            init.param_visibility_dirty = false;
+        }
+    }
+
+    // Apply show/hide state after parameter values/metadata settle so first-load visibility is exact
+    let mut active_mask = vec![false; PARAM_COUNT as usize];
     let mut hidden_first_image = false;
-    for (i, (_, input)) in compiled
+    for (i, (name, input)) in compiled
         .document
         .inputs
         .iter()
@@ -560,6 +808,9 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
         }
         if input.is_user_image_input() && is_image_filter && !hidden_first_image {
             hidden_first_image = true;
+            continue;
+        }
+        if !is_input_visible(state.params, &compiled.document, name) {
             continue;
         }
         let param_idx = as_param_index(i, input);
@@ -578,137 +829,6 @@ pub fn update_param_ui(state: &mut crate::PluginState, local: &mut Local) -> Res
             &mut local.visible_cache,
             force_sync,
         )?;
-    }
-
-    if !needs_param_meta_update {
-        return Ok(());
-    }
-
-    let param_util_suite = ae::pf::suites::ParamUtils::new()?;
-
-    for (i, (name, input)) in compiled
-        .document
-        .inputs
-        .iter()
-        .enumerate()
-        .take(MAX_INPUTS as usize)
-    {
-        if !input.is_ae_param_input() {
-            continue;
-        }
-
-        let param_idx = as_param_index(i, input);
-        let ae_idx = param_idx.idx();
-        let saved = variant_tag(input).and_then(|tag| local.saved_params.get(&(name.clone(), tag)).cloned());
-
-        let mut def = state.params.get_mut(param_idx)?;
-        let _ = def.set_name(truncate_ae_name(name));
-        def.set_value_changed();
-
-        let in_data = state.in_data;
-        let mut _popup_cstr: Option<std::ffi::CString> = None;
-
-        match (def.as_param_mut()?, input) {
-            (ae::Param::CheckBox(mut cb), InputType::Bool(b)) => {
-                let default_val = b.default.is_true();
-                cb.set_default(default_val);
-                let restored = match saved {
-                    Some(SavedParamValue::Bool(v)) => v,
-                    _ => b.current.is_true(),
-                };
-                cb.set_value(restored);
-            }
-            (ae::Param::Color(mut co), InputType::Color(c)) => {
-                let def_px = rgba_f32_to_pixel8(c.default);
-                co.set_default(def_px);
-                let val_px = match saved {
-                    Some(SavedParamValue::Color(r, g, b, a)) => PF_Pixel {
-                        red: r,
-                        green: g,
-                        blue: b,
-                        alpha: a,
-                    },
-                    _ => rgba_f32_to_pixel8(c.current),
-                };
-                co.set_value(val_px);
-            }
-            (ae::Param::FloatSlider(mut fl), InputType::Float(f)) => {
-                let (vmin, vmax) = ordered_bounds_f32(f.min, f.max);
-                fl.set_valid_min(vmin);
-                fl.set_valid_max(vmax);
-                fl.set_slider_min(vmin);
-                fl.set_slider_max(vmax);
-                fl.set_default(f.default as f64);
-                let val = match saved {
-                    Some(SavedParamValue::Float(v)) => v.clamp(vmin as f64, vmax as f64),
-                    _ => f.current as f64,
-                };
-                fl.set_value(val);
-            }
-            (ae::Param::Slider(mut sl), InputType::Int(iv, None)) => {
-                let (vmin, vmax) = ordered_bounds_i32(iv.min, iv.max);
-                sl.set_valid_min(vmin);
-                sl.set_valid_max(vmax);
-                sl.set_slider_min(vmin);
-                sl.set_slider_max(vmax);
-                sl.set_default(iv.default);
-                let val = match saved {
-                    Some(SavedParamValue::Int(v)) => v.clamp(vmin, vmax),
-                    _ => iv.current,
-                };
-                sl.set_value(val);
-            }
-            (ae::Param::Popup(mut popup), InputType::Int(iv, Some(labels))) => {
-                let option_names: Vec<&str> = if labels.is_empty() {
-                    vec!["Option 1"]
-                } else {
-                    labels.iter().map(|(label, _)| label.as_str()).collect()
-                };
-                let joined = option_names.join("|").replace('\0', " ");
-                let cstr = std::ffi::CString::new(joined).unwrap_or_default();
-                let count = option_names.len() as i16;
-
-                let default_choice = labels
-                    .iter()
-                    .position(|(_, v)| *v == iv.default)
-                    .map(|idx| (idx + 1) as i32)
-                    .unwrap_or(1);
-                popup.set_default(default_choice);
-
-                let current_choice = match saved {
-                    Some(SavedParamValue::Int(v)) => {
-                        v.clamp(1, option_names.len().max(1) as i32)
-                    }
-                    _ => labels
-                        .iter()
-                        .position(|(_, v)| *v == iv.current)
-                        .map(|idx| (idx + 1) as i32)
-                        .unwrap_or(default_choice),
-                };
-                popup.set_value(current_choice);
-                drop(popup);
-
-                def.as_mut().u.pd.u.namesptr = cstr.as_ptr();
-                def.as_mut().u.pd.num_choices = count;
-                _popup_cstr = Some(cstr);
-            }
-            (ae::Param::Point(mut pt), InputType::Point(p)) => {
-                pt.set_default((p.default[0], p.default[1]));
-                let val = match saved {
-                    Some(SavedParamValue::Point(x, y)) => (x, y),
-                    _ => (p.current[0], p.current[1]),
-                };
-                pt.set_value(val);
-            }
-            _ => {}
-        }
-
-        param_util_suite.update_param_ui(in_data.effect(), ae_idx, &def)?;
-    }
-
-    local.last_ui_shader_id = Some(compiled.id);
-    if let Some(init) = local.local_init.as_mut() {
-        init.param_visibility_dirty = false;
     }
 
     Ok(())
@@ -736,5 +856,37 @@ fn ordered_bounds_i32(a: i32, b: i32) -> (i32, i32) {
         (a, b)
     } else {
         (b, a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    #[test]
+    fn alloc_crt_cstring_returns_distinct_freeable_cstrs() {
+        let p1 = alloc_crt_cstring("Overlay Add|Overlay Screen|Effect Only Alpha");
+        let p2 = alloc_crt_cstring("Overlay Add|Overlay Screen|Effect Only Alpha");
+        let p3 = alloc_crt_cstring("Matrix Terminal|Custom Layer");
+
+        assert!(!p1.is_null());
+        assert!(!p2.is_null());
+        assert!(!p3.is_null());
+        assert_ne!(p1, p2, "repeated option lists must return distinct allocations");
+        assert_ne!(p1, p3, "distinct option lists must return distinct allocations");
+
+        let s1 = unsafe { CStr::from_ptr(p1) }.to_str().unwrap();
+        let s2 = unsafe { CStr::from_ptr(p2) }.to_str().unwrap();
+        let s3 = unsafe { CStr::from_ptr(p3) }.to_str().unwrap();
+        assert_eq!(s1, "Overlay Add|Overlay Screen|Effect Only Alpha");
+        assert_eq!(s2, "Overlay Add|Overlay Screen|Effect Only Alpha");
+        assert_eq!(s3, "Matrix Terminal|Custom Layer");
+
+        unsafe {
+            free(p1 as *mut c_void);
+            free(p2 as *mut c_void);
+            free(p3 as *mut c_void);
+        }
     }
 }

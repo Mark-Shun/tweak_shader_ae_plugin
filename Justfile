@@ -1,7 +1,7 @@
-PluginName       := "TweakShaderSF"
+PluginName       := "TweakShaderSFEdit"
 BundleIdentifier := "com.adobe.AfterEffects.{{PluginName}}"
 BinaryName       := lowercase(PluginName)
-CrateName        := "tweak_shader_sf_ae"
+CrateName        := "tweak_shader_sf_edit_ae"
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
@@ -20,6 +20,16 @@ build:
 release:
     cargo build --release --workspace
     Copy-Item -Force '{{TargetDir}}\release\{{CrateName}}.dll' '{{TargetDir}}\release\{{PluginName}}.aex'
+
+[windows]
+ofx:
+    cargo build -p tweak_shader_sf_edit_ofx --release
+    New-Item -ItemType Directory -Force '{{TargetDir}}\release\{{PluginName}}.ofx.bundle\Contents\Win64' | Out-Null
+    Copy-Item -Force '{{TargetDir}}\release\tweak_shader_sf_edit_ofx.dll' '{{TargetDir}}\release\{{PluginName}}.ofx.bundle\Contents\Win64\{{PluginName}}.ofx'
+
+[windows]
+deploy-ofx: ofx
+    Start-Process PowerShell -Verb runAs -ArgumentList "-command New-Item -ItemType Directory -Force 'C:\Program Files\Common Files\OFX\Plugins\{{PluginName}}.ofx.bundle\Contents\Win64' | Out-Null; Copy-Item -Force '{{TargetDir}}\release\{{PluginName}}.ofx.bundle\Contents\Win64\{{PluginName}}.ofx' 'C:\Program Files\Common Files\OFX\Plugins\{{PluginName}}.ofx.bundle\Contents\Win64\{{PluginName}}.ofx'"
 
 [windows]
 deploy: release

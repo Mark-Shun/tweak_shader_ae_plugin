@@ -513,10 +513,17 @@ mod win_cuda {
         }
     }
 
+    struct GpuInputSlot {
+        shared: SharedCudaVulkanBuffer,
+        tex: wgpu::Texture,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+    }
+
     struct InteropScratch {
-        input_shared: Option<SharedCudaVulkanBuffer>,
+        inputs: std::collections::HashMap<String, GpuInputSlot>,
         output_shared: Option<SharedCudaVulkanBuffer>,
-        input_tex: Option<(wgpu::Texture, wgpu::TextureView, u32, u32)>,
         output_tex: Option<(wgpu::Texture, wgpu::TextureView, u32, u32)>,
     }
 
@@ -576,9 +583,8 @@ mod win_cuda {
             context: info.contextPV,
             stream: info.command_queuePV,
             scratch: Mutex::new(InteropScratch {
-                input_shared: None,
+                inputs: std::collections::HashMap::new(),
                 output_shared: None,
-                input_tex: None,
                 output_tex: None,
             }),
         };
@@ -809,7 +815,7 @@ mod win_cuda {
                         label: Some("GPU Direct Encoder"),
                     });
 
-            // Copy first checked-out GPU input world (or sequentially reuse input staging)
+            // Copy each checked-out GPU input world into its own dedicated CUDA-Vulkan slot
             for (name, checked) in checked_out.iter_mut() {
                 let lw = checked.layer.width() as u32;
                 let lh = checked.layer.height() as u32;
@@ -824,23 +830,15 @@ mod win_cuda {
                     .map_err(|e| format!("gpu_world_data input failed: {e:?}"))?
                     as CuDevicePtr;
 
-                let need_in_shared = scratch
-                    .input_shared
-                    .as_ref()
-                    .is_none_or(|b| b.size < in_bytes);
-                if need_in_shared {
-                    scratch.input_shared = Some(SharedCudaVulkanBuffer::new(
+                let need_realloc = scratch.inputs.get(name).is_none_or(|slot| {
+                    slot.shared.size < in_bytes || slot.width != lw || slot.height != lh
+                });
+                if need_realloc {
+                    let shared = SharedCudaVulkanBuffer::new(
                         &global.device,
                         Arc::clone(&interop.cuda),
                         in_bytes,
-                    )?);
-                }
-
-                let need_in_tex = scratch
-                    .input_tex
-                    .as_ref()
-                    .is_none_or(|(_, _, w, h)| *w != lw || *h != lh);
-                if need_in_tex {
+                    )?;
                     let tex = global.device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("GPU Direct In Rgba32f"),
                         size: wgpu::Extent3d {
@@ -858,10 +856,19 @@ mod win_cuda {
                         texture_binding_view_dimension: None,
                     });
                     let view = tex.create_view(&Default::default());
-                    scratch.input_tex = Some((tex, view, lw, lh));
+                    scratch.inputs.insert(
+                        name.clone(),
+                        GpuInputSlot {
+                            shared,
+                            tex,
+                            view,
+                            width: lw,
+                            height: lh,
+                        },
+                    );
                 }
 
-                let in_shared = scratch.input_shared.as_ref().unwrap();
+                let slot = scratch.inputs.get(name).unwrap();
                 let copy = CudaMemcpy2D {
                     src_x_in_bytes: 0,
                     src_y: 0,
@@ -876,7 +883,7 @@ mod win_cuda {
                     dst_memory_type: CU_MEMORYTYPE_DEVICE,
                     _pad_dst: 0,
                     dst_host: std::ptr::null_mut(),
-                    dst_device: in_shared.cuda_ptr,
+                    dst_device: slot.shared.cuda_ptr,
                     dst_array: std::ptr::null_mut(),
                     dst_pitch: (lw as usize) * 16,
                     width_in_bytes: (lw as usize) * 16,
@@ -904,7 +911,6 @@ mod win_cuda {
                             }),
                             usage: wgpu::BufferUsages::UNIFORM,
                         });
-                let (in_tex, in_view, _, _) = scratch.input_tex.as_ref().unwrap();
                 let bg = global.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &bgra_pipes.unpack_layout,
@@ -915,7 +921,8 @@ mod win_cuda {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: in_shared
+                            resource: slot
+                                .shared
                                 .wgpu_buffer
                                 .as_ref()
                                 .unwrap()
@@ -923,7 +930,7 @@ mod win_cuda {
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
-                            resource: wgpu::BindingResource::TextureView(in_view),
+                            resource: wgpu::BindingResource::TextureView(&slot.view),
                         },
                     ],
                 });
@@ -936,7 +943,7 @@ mod win_cuda {
                     cpass.set_bind_group(0, &bg, &[]);
                     cpass.dispatch_workgroups(lw.div_ceil(16), lh.div_ceil(16), 1);
                 }
-                worker.instance.load_shared_texture(in_tex, name);
+                worker.instance.load_shared_texture(&slot.tex, name);
             }
 
             let (_, out_view, _, _) = scratch.output_tex.as_ref().unwrap();

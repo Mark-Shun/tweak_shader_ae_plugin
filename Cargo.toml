@@ -1,9 +1,14 @@
 [workspace]
-members = ["crates/tweak_shader_core", "."]
+members = [
+    "crates/tweak_shader_core",
+    "crates/tweak_shader_audio",
+    "crates/tweak_shader_ofx",
+    ".",
+]
 resolver = "3"
 
 [package]
-name = "tweak_shader_sf_ae"
+name = "tweak_shader_sf_edit_ae"
 version = "2.0.0"
 edition = "2024"
 
@@ -12,6 +17,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tweak_shader_core = { path = "crates/tweak_shader_core" }
+tweak_shader_audio = { path = "crates/tweak_shader_audio" }
 after-effects = "0.4.0"
 after-effects-sys = "0.4.0"
 bincode = { version = "2.0", features = ["serde"] }

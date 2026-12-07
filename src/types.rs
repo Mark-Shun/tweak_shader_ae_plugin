@@ -20,7 +20,7 @@ pub const ERROR_SHADER_SRC: &str = include_str!("resources/error.fs");
 const AUTO_RELOAD_MIN_INTERVAL: Duration = Duration::from_millis(300);
 const MAX_LOG_SIZE_BYTES: u64 = 2 * 1024 * 1024;
 
-#[repr(u8)]
+#[repr(u16)]
 #[derive(Eq, PartialEq, PartialOrd, Clone, Copy, Hash, Debug)]
 pub enum ParamIdx {
     LoadButton = 1,
@@ -37,7 +37,7 @@ pub enum ParamIdx {
     AutoBindAudio = 12,
     AudioTopicEnd = 13,
     LogLevel = 14,
-    Dynamic(u8),
+    Dynamic(u16),
 }
 
 impl ParamIdx {
@@ -62,8 +62,8 @@ impl ParamIdx {
     }
 }
 
-impl From<u8> for ParamIdx {
-    fn from(value: u8) -> Self {
+impl From<u16> for ParamIdx {
+    fn from(value: u16) -> Self {
         match value {
             1 => ParamIdx::LoadButton,
             2 => ParamIdx::UnloadButton,
@@ -84,9 +84,9 @@ impl From<u8> for ParamIdx {
     }
 }
 
-impl From<ParamIdx> for u8 {
+impl From<ParamIdx> for u16 {
     fn from(value: ParamIdx) -> Self {
-        value.idx() as u8
+        value.idx() as u16
     }
 }
 
@@ -219,11 +219,11 @@ impl DualLogger {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
 
-        let log_dir = base_dir.join("TweakShaderSF");
+        let log_dir = base_dir.join("TweakShaderSFEdit");
         if std::fs::create_dir_all(&log_dir).is_err() {
             return None;
         }
-        let log_path = log_dir.join("tweakshader_sf.log");
+        let log_path = log_dir.join("tweakshader_sf_edit.log");
         let truncate = std::fs::metadata(&log_path)
             .map(|m| m.len() > MAX_LOG_SIZE_BYTES)
             .unwrap_or(false);
@@ -318,7 +318,7 @@ pub fn init_logging() {
         let initial = LogVerbosity::from_u8(LOG_VERBOSITY.load(Ordering::Relaxed));
         log::set_max_level(initial.as_level_filter());
         log_panics::init();
-        log::info!("TweakShader SF logging initialized (verbosity={initial:?})");
+        log::info!("TweakShader - SF Edit logging initialized (verbosity={initial:?})");
     });
 }
 
@@ -425,7 +425,7 @@ impl TweakShaderGlobal {
             };
 
             let desc = wgpu::DeviceDescriptor {
-                label: Some("TweakShaderSF WebGPU Device"),
+                label: Some("TweakShaderSFEdit WebGPU Device"),
                 required_features,
                 required_limits,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -559,7 +559,7 @@ impl Local {
                 "Shader Files",
                 &["glsl", "fs", "frag", "wgsl", "comp", "txt"],
             )
-            .set_title("Load TweakShader SF File");
+            .set_title("Load TweakShader - SF Edit File");
 
         if let Some(dir) = self.src_path.as_ref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(dir);

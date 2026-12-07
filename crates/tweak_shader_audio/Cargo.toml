@@ -1,0 +1,14 @@
+[package]
+name = "tweak_shader_audio"
+version = "2.0.0"
+edition = "2024"
+
+[features]
+default = []
+file-decoder = ["dep:symphonia"]
+
+[dependencies]
+tweak_shader_core = { path = "../tweak_shader_core" }
+parking_lot = "0.13"
+rustfft = "6.4"
+symphonia = { version = "0.5", optional = true, default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac"] }

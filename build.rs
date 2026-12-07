@@ -10,7 +10,7 @@ fn main() {
 
     pipl::plugin_build(vec![
         Property::Kind(PIPLType::AEEffect),
-        Property::Name("TweakShader SF"),
+        Property::Name("TweakShader - SF Edit"),
         Property::Category("Shaders"),
         #[cfg(target_os = "windows")]
         Property::CodeWin64X86("EffectMain"),
@@ -49,7 +49,7 @@ fn main() {
                 | OutFlags2::ParamGroupStartCollapsedFlag
                 | OutFlags2::SupportsGpuRenderF32,
         ),
-        Property::AE_Effect_Match_Name("TweakShaderSF"),
+        Property::AE_Effect_Match_Name("TweakShaderSFEdit"),
         Property::AE_Reserved_Info(0),
         Property::AE_Effect_Support_URL("github/Mark-Shun/tweak_shader_ae_plugin"),
     ])

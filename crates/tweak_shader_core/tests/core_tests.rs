@@ -157,6 +157,21 @@ fn parse_standard_and_audio_pragmas() {
     assert_eq!(doc.passes.len(), 1);
     assert_eq!(doc.samplers.len(), 1);
     assert_eq!(doc.inputs.len(), 9);
+    let ordered_keys: Vec<&str> = doc.inputs.keys().map(String::as_str).collect();
+    assert_eq!(
+        ordered_keys,
+        vec![
+            "speed",
+            "mode",
+            "enabled",
+            "center",
+            "tint",
+            "bg_tex",
+            "audio_tex",
+            "bass",
+            "sub"
+        ]
+    );
 
     assert!(matches!(
         doc.inputs.get("audio_tex"),
@@ -363,4 +378,49 @@ fn headless_gpu_example_audio_glsl_and_abstract_wgsl() {
         wgsl_out.iter().any(|&b| b != 0),
         "abstract_plasma rendered all zeros"
     );
+}
+
+#[test]
+fn parse_and_evaluate_show_if_visibility_conditions() {
+    let src = r#"
+        #pragma input(int, name="mode", default=0, values=[0, 1, 2], labels=["A", "B", "C"])
+        #pragma input(bool, name="subject_only", default=true)
+        #pragma input(float, name="b_or_c", default=1.0, show_if="mode==1,2")
+        #pragma input(float, name="not_a_and_subject", default=0.5, show_if="mode!=0 && subject_only==true")
+    "#;
+    let doc = parse_document(src).expect("show_if parse failed");
+    assert_eq!(doc.input_visibility.len(), 2);
+
+    let b_or_c = doc.input_visibility.get("b_or_c").unwrap();
+    assert!(!b_or_c.evaluate(|k| match k {
+        "mode" => Some(0),
+        _ => None,
+    }));
+    assert!(b_or_c.evaluate(|k| match k {
+        "mode" => Some(1),
+        _ => None,
+    }));
+    assert!(b_or_c.evaluate(|k| match k {
+        "mode" => Some(2),
+        _ => None,
+    }));
+
+    let combo = doc.input_visibility.get("not_a_and_subject").unwrap();
+    assert!(!combo.evaluate(|k| match k {
+        "mode" => Some(0),
+        "subject_only" => Some(1),
+        _ => None,
+    }));
+    assert!(!combo.evaluate(|k| match k {
+        "mode" => Some(2),
+        "subject_only" => Some(0),
+        _ => None,
+    }));
+    assert!(combo.evaluate(|k| match k {
+        "mode" => Some(2),
+        "subject_only" => Some(1),
+        _ => None,
+    }));
+    // Unknown driver fails open so broken refs never hide UI permanently
+    assert!(combo.evaluate(|_| None));
 }

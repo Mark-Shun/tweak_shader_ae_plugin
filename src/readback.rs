@@ -98,7 +98,7 @@ impl ReadbackSlot {
         }
 
         let render_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("TweakShaderSF Render Target"),
+            label: Some("TweakShaderSFEdit Render Target"),
             size: wgpu::Extent3d {
                 width,
                 height,
@@ -117,7 +117,7 @@ impl ReadbackSlot {
 
         if format == ReadbackFormat::U16 {
             let u16_tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("TweakShaderSF U15 Out"),
+                label: Some("TweakShaderSFEdit U15 Out"),
                 size: wgpu::Extent3d {
                     width,
                     height,
@@ -138,7 +138,7 @@ impl ReadbackSlot {
         }
 
         let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("TweakShaderSF Readback Staging"),
+            label: Some("TweakShaderSFEdit Readback Staging"),
             size: aligned_stride as u64 * height as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,

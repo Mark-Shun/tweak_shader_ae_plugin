@@ -22,7 +22,7 @@ use ::parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 const SERDE_ID: u16 = 3;
-pub const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(245);
+pub const INPUT_LAYER_CHECKOUT_ID: ParamIdx = ParamIdx::Dynamic(400);
 pub static PLUGIN_ID: OnceLock<i32> = OnceLock::new();
 
 #[derive(Default)]
@@ -78,14 +78,14 @@ impl AdobePluginGlobal for TweakShaderGlobal {
         match command {
             Command::About => {
                 out_data.set_return_msg(
-                    "TweakShader SF v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                    "TweakShader - SF Edit v2.0.0 - Modern WebGPU & Audio Shader Plugin",
                 );
             }
             Command::GlobalSetup => {
                 types::init_logging();
 
                 if let Ok(utility) = ae::aegp::suites::Utility::new() {
-                    if let Ok(id) = utility.register_with_aegp("TweakShaderSF") {
+                    if let Ok(id) = utility.register_with_aegp("TweakShaderSFEdit") {
                         let _ = PLUGIN_ID.set(id);
                     }
                 }
@@ -180,7 +180,7 @@ impl AdobePluginInstance for LocalMutex {
         match command {
             Command::About => {
                 plugin.out_data.set_return_msg(
-                    "TweakShader SF v2.0.0 - Modern WebGPU & Audio Shader Plugin",
+                    "TweakShader - SF Edit v2.0.0 - Modern WebGPU & Audio Shader Plugin",
                 );
             }
             Command::SequenceSetup | Command::SequenceResetup => {
@@ -195,7 +195,7 @@ impl AdobePluginInstance for LocalMutex {
                 local.queue_param_visibility_reset();
             }
             Command::UserChangedParam { param_index } => {
-                let param_id = ParamIdx::from(param_index as u8);
+                let param_id = ParamIdx::from(param_index as u16);
                 if param_id == ParamIdx::LogLevel {
                     sync_log_level_from_params(plugin.params);
                     return Ok(());
@@ -214,7 +214,7 @@ impl AdobePluginInstance for LocalMutex {
                             safe_set_error_msg(&mut plugin.out_data, &err);
                         }
                         local.queue_param_visibility_reset();
-                        param_util::update_param_ui(plugin, &mut local)?;
+                        param_util::update_param_ui(plugin, &mut local, true)?;
                         plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::ReloadButton => {
@@ -224,7 +224,7 @@ impl AdobePluginInstance for LocalMutex {
                         }
                         global.audio_analyzer.invalidate_cache();
                         local.queue_param_visibility_reset();
-                        param_util::update_param_ui(plugin, &mut local)?;
+                        param_util::update_param_ui(plugin, &mut local, true)?;
                         plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::UnloadButton => {
@@ -232,7 +232,7 @@ impl AdobePluginInstance for LocalMutex {
                         local.unload_scene();
                         log::info!("Unloaded shader scene");
                         global.audio_analyzer.invalidate_cache();
-                        param_util::update_param_ui(plugin, &mut local)?;
+                        param_util::update_param_ui(plugin, &mut local, true)?;
                         plugin.out_data.set_force_rerender();
                     }
                     ParamIdx::IsImageFilter
@@ -240,11 +240,18 @@ impl AdobePluginInstance for LocalMutex {
                     | ParamIdx::AutoReload
                     | ParamIdx::AutoBindAudio => {
                         local.queue_param_visibility_reset();
-                        param_util::update_param_ui(plugin, &mut local)?;
+                        param_util::update_param_ui(plugin, &mut local, true)?;
                         plugin.out_data.set_force_rerender();
                     }
                     _ => {
                         param_util::snapshot_current_params(plugin, &mut local);
+                        if local
+                            .local_init
+                            .as_ref()
+                            .is_some_and(|l| !l.compiled.document.input_visibility.is_empty())
+                        {
+                            param_util::update_param_ui(plugin, &mut local, false)?;
+                        }
                     }
                 }
             }
@@ -273,7 +280,7 @@ impl AdobePluginInstance for LocalMutex {
                     }
                 }
 
-                param_util::update_param_ui(plugin, &mut local)?;
+                param_util::update_param_ui(plugin, &mut local, false)?;
             }
             Command::SmartPreRender { mut extra } => {
                 let bit_depth = BitDepth::from(extra.bit_depth());
@@ -403,13 +410,21 @@ impl AdobePluginInstance for LocalMutex {
 
                     if let Some(local_init) = local.local_init.as_ref() {
                         let mut first_image = true;
-                        for (i, (_, input)) in local_init.compiled.document.inputs.iter().enumerate()
+                        for (i, (name, input)) in
+                            local_init.compiled.document.inputs.iter().enumerate()
                         {
                             if !input.is_user_image_input() {
                                 continue;
                             }
                             if first_image && is_image_filter {
                                 first_image = false;
+                                continue;
+                            }
+                            if !param_util::is_input_visible(
+                                plugin.params,
+                                &local_init.compiled.document,
+                                name,
+                            ) {
                                 continue;
                             }
                             let p_idx = param_util::as_param_index(i, input);
